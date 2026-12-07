@@ -100,7 +100,7 @@ details>summary::-webkit-details-marker{display:none}
 <input type="file" id="fileJson" accept=".json,application/json" hidden>
 <script>
 "use strict";
-const VERSION='2026-11-27b';
+const VERSION='2026-12-07a';
 /* ================= Opslag ================= */
 const KEY='lately-v3';
 const DEF={
@@ -338,15 +338,26 @@ function explainDay(date){ const dd=dayData(); const d=dd.idx.get(date); if(!d||
   const heavy=d.heavy, light=d.light; if(!heavy&&!light) return {kind:'gewoon',why:[]};
   const NOT=/^(thuis|ontbijt|lunch|avondeten|tandenpoetsen|douchen|Jordy|Avery bij ons)$/;
   const L=[...dayActs(date)].filter(n=>!NOT.test(n)).map(n=>dd.cnt[n]).filter(x=>x&&x.days>=4).map(x=>({n:x.n,p:x.heavy/x.days,q:x.light/x.days}));
-  const why=heavy? L.filter(x=>x.p-dd.base>=.1&&!isRest(x.n)&&grpOf(x.n)!=='herstel').sort((a,b)=>b.p-a.p) : L.filter(x=>x.p<=dd.base-.1).sort((a,b)=>a.p-b.p);
+  const why=heavy? L.filter(x=>x.p-dd.base>=.1&&!isResponse(x.n)).sort((a,b)=>b.p-a.p) : L.filter(x=>x.p<=dd.base-.1&&!(S.acts[x.n]&&S.acts[x.n].feel===-1)&&!/ongesteld|cyclus|menstruatie|pijn|hoofdpijn|buikpijn|ziek/i.test(x.n)&&grpOf(x.n)!=='lichaam'&&!['groggy','slecht geslapen','laat geslapen','vroeg wakker',"'s nachts wakker",'nachtmerries','Avery maakte me wakker'].includes(x.n)).sort((a,b)=>a.p-b.p);
   // wat er tussendoor kwam, telt altijd mee
   const tus=[...dayActs(date)].filter(n=>grpOf(n)==='tussen');
   const out=[...new Set([...(heavy?tus:[]),...why.map(x=>x.n)])].slice(0,3);
+  if(heavy&&!out.length){ // niks wat bij jou opvalt: kijk dan naar wat er vandaag zelf zwaar woog
+    const sc={}; entriesOn(date).map(e=>[e,pos(e)]).filter(([e,p])=>p&&p.zone!=='g').forEach(([e,p])=>{ const w=p.zone==='rl'||p.zone==='rr'?2:1; (e.acts||[]).forEach(n=>{ const a=S.acts[n]; if(!a||isResponse(n)) return;
+      const v=((a.spoon<0?2-a.spoon:0)+(n==='high masking'?2.5:0)+(a.feel===-1?1:0))*w; if(v>0) sc[n]=(sc[n]||0)+v; }); });
+    const own=Object.entries(sc).sort((a,b)=>b[1]-a[1]).map(x=>x[0]).slice(0,3);
+    if(own.length) return {kind:'zwaar',why:own,own:true}; }
   return {kind:heavy?'zwaar':'licht',why:out}; }
-const factLabel=n=>({'lang buiten de deur':'lang buiten de deur','korte dag':'weinig daglicht','iets groots tussendoor':'iets groots dat tussendoor kwam'})[n]||n;
+const factLabel=n=>({'high masking':'veel maskeren','masking':'maskeren','lang buiten de deur':'lang buiten de deur','korte dag':'weinig daglicht','iets groots tussendoor':'iets groots dat tussendoor kwam'})[n]||n;
 function explainText(date){ const x=explainDay(date); if(!x) return '';
-  if(x.kind==='gewoon') return 'Een gewone dag voor jou. Niks sprong eruit.';
+  if(x.kind==='gewoon'){ const care=[...dayActs(date)].find(isHeavyCare);
+    const red=entriesOn(date).some(e=>{const p=pos(e); return p&&(p.zone==='rl'||p.zone==='rr');});
+    if(care) return `Over de hele dag rond een gewone dag, maar je had ${factLabel(care)}. Dat werkt vaak nog na, ook vanavond en morgen.`;
+    if(red) return 'Over de hele dag rond een gewone dag, maar er zat een zwaar moment in.';
+    return 'Een gewone dag voor jou. Niks sprong eruit.'; }
   if(!x.why.length) return x.kind==='zwaar'?'Een zwaardere dag. Ik zie (nog) niet goed waardoor. Misschien iets wat je niet aantikte?':'Een lichtere dag. Ik zie nog niet goed waardoor.';
+  if(x.kind==='zwaar'&&!x.own){ const care=[...dayActs(date)].find(isHeavyCare); if(care&&!x.why.some(isHeavyCare)) x.why=[care,...x.why].slice(0,3); }
+  if(x.own) return 'Zwaarder dan normaal. '+(date===today()?'Vandaag':'Die dag')+' woog vooral mee: '+joinNice(x.why.map(factLabel),'en')+'.';
   return (x.kind==='zwaar'?'Zwaarder dan normaal, waarschijnlijk door: ':'Lichter dan normaal. Wat hielp: ')+joinNice(x.why.map(factLabel),'en')+'.'; }
 // Morgen en overmorgen: hoe gingen de dagen na dagen zoals vandaag?
 function forecast(date){ const dd=dayData(); if(dd.days.length<21) return null; const d=dd.idx.get(date); if(!d) return null;
@@ -469,7 +480,8 @@ function reassignBlocks(){
   S.blocksV7=true; C=null;
 }
 // Rust met een omslagpunt: na zoveel blokken op een dag telt het niet meer als rust.
-const isResponse=n=>isRest(n)||grpOf(n)==='herstel';
+// Rust, herstel en goed slapen zijn wat je dóét als het zwaar is, geen oorzaak.
+const isResponse=n=>isRest(n)||grpOf(n)==='herstel'||(grpOf(n)==='slaap'&&S.acts[n]&&S.acts[n].feel===1);
 function restCount(n,date,time){ return S.entries.filter(e=>e.date===date&&!e.light&&(!time||e.time<=time)&&(e.acts||[]).includes(n)).length; }
 function restOn(n,date,time){ if(!isRest(n)) return false; const a=S.acts[n]; return !(a&&a.restMax&&date&&restCount(n,date,time)>a.restMax); }
 const seasonOf=d=>{const m=+d.slice(5,7);return m===12||m<=2?'winter':m<=5?'lente':m<=8?'zomer':'herfst';};
@@ -525,6 +537,9 @@ const POSW=new Set(['happy','content','relaxed','grateful','energized','excited'
 const NEGW=new Set(['stressed','anxious','annoyed','sad','crying','angry','frustrated','hateful','conflicted','unsure','overwhelmed','autistic meltdown']);
 const COSTW=new Set(['tired','exhausted','overwhelmed','noise sensitive','groggy','restless','rushed','autistic twitch','autistic meltdown','autistic shutdown','body unease','done']);
 const qById=id=>S.questions.find(q=>q.id===id);
+// Therapie (psycholoog, EMDR…) is altijd een zware afspraak, ook als hij goed ging.
+const HEAVYCARE=/psycholo|therap|emdr|trauma|psychiat|gz-?psy|praktijkondersteuner|poh-?ggz/i;
+const isHeavyCare=n=>HEAVYCARE.test(n||'');
 function raw(e){
   const V=[],Cc=[];
   for(const [id,x] of Object.entries(e.ans||{})){ const q=qById(id); if(!q||x==null) continue;
@@ -536,6 +551,7 @@ function raw(e){
   // Maskeren kost altijd iets; lang buiten de deur sinds je vorige check-in ook.
   if((e.acts||[]).includes('high masking')) Cc.push(.8); else if((e.acts||[]).includes('masking')) Cc.push(.6);
   { const om=outSince(e); if(om>=120) Cc.push(om>=180?.8:.7); }
+  if((e.acts||[]).some(isHeavyCare)) Cc.push(.85);
   // Je lijf (pijn, buikpijn…) is kost, geen gevoel over iets leuks.
   const body=(e.acts||[]).filter(n=>grpOf(n)==='lichaam').length; if(body) Cc.push(Math.min(.85,.55+.15*body));
   // Gewone dingen (eten, verzorging, medicatie, slaap) maken een moment niet 'leuk'. Alleen als jij ze ♥ of een schuifje gaf.
@@ -567,6 +583,7 @@ function pos(e){
   if(hits>=3||(hits>=2.5&&a.stemming===0)){ r.side=-1; d=Math.max(d,.7); } else if(hits>=2.5&&low){ if(r.side>0) d=.6; r.side=-1; d=Math.max(d,.6); } else if(hits>=2||a.energie===0||(a.energie!=null&&a.energie<=.34&&(low||a.lijf===0||(e.acts||[]).some(n=>grpOf(n)==='lichaam')||(e.acts||[]).some(n=>isCtx(n)&&S.acts[n]&&S.acts[n].feel===-1&&grpOf(n)!=='weer')))||(a.lijf===0&&low)){ if(r.side>0) d=.45; r.side=-1; d=Math.max(d,.45); }
   const LIMIT=['done','exhausted','overwhelmed','autistic meltdown','autistic shutdown'];
   if((e.words||[]).some(w=>LIMIT.includes(w))) d=Math.max(d,.68); // aan je grens: links zwaar, rechts erg vol
+  if((e.acts||[]).some(isHeavyCare)) d=Math.max(d,.6); // therapie kost altijd veel, ook als het goed ging
   const zone=d<.33?'g':r.side<0?(d<.66?'ol':'rl'):(d<.66?'or':'rr');
   return {x:Math.round(50+r.side*d*50),zone,side:r.side,c:r.c,v:r.v};
 }
@@ -629,7 +646,7 @@ function dayLabel(date){
   const past=Object.entries(an.dayInfo).filter(([d])=>d<date).slice(-60).map(([d,i])=>i.es.slice(0,n).reduce((s,e)=>{const p=an.Z.get(e);return s+(p?p.c:0);},0));
   const m=median(past); if(m==null||past.length<7) return null;
   let lab=load>m*1.15?'boven een gewone dag':load<m*0.85?'lichter dan een gewone dag':'rond een gewone dag';
-  const om=outMinOn(date); if(om>=240) lab='boven een gewone dag'; else if(om>=120&&lab==='lichter dan een gewone dag') lab='rond een gewone dag';
+  const om=outMinOn(date); if(om>=240||es.some(e=>(e.acts||[]).some(isHeavyCare))) lab='boven een gewone dag'; else if(om>=120&&lab==='lichter dan een gewone dag') lab='rond een gewone dag';
   return lab;
 }
 
@@ -1104,7 +1121,7 @@ function dayData(){
   for(const d of Object.values(by)) for(const n of extraFactors(d.date)) d.acts.add(n);
   const days=Object.values(by).sort((a,b)=>a.date.localeCompare(b.date)); days.forEach(d=>d.v=avg(d.h));
   const vs=days.map(d=>d.v).sort((a,b)=>a-b); const q=f=>vs.length?vs[Math.min(vs.length-1,Math.floor(f*vs.length))]:0;
-  const hi=q(.67), lo=q(.33), med=q(.5); days.forEach(d=>{d.heavy=d.v>=hi; d.light=d.v<=lo;});
+  const hi=q(.67), lo=q(.33), med=q(.5); days.forEach(d=>{d.heavy=d.v>=hi; d.light=d.v<=lo; if([...d.acts].some(isHeavyCare)){ d.heavy=true; d.light=false; }});
   const idx=new Map(days.map(d=>[d.date,d]));
   // wat samengaat met zware dagen, en met een zware dag erna
   const base=days.filter(d=>d.heavy).length/Math.max(1,days.length);
