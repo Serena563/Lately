@@ -777,7 +777,7 @@ function doneByBlock(date){
   entriesOn(date).forEach(e=>(e.acts||[]).forEach(n=>{ inEntry.add(n); if(isCtx(n)) return; items.push({src:'entry',id:e.id,n,love:(e.love||[]).includes(n),b:e.blockId,t:e.time,light:!!e.light}); }));
   S.events.filter(e=>e.kind==='deed'&&e.date===date&&!e.attached).forEach(e=>e.acts.forEach(n=>items.push({src:'deed',id:e.id,n,love:(e.love||[]).includes(n),b:e.blockId||blockAt(e.ts.slice(11,16),date).id,pending:true,t:'straks'})));
   calEventsOn(date).filter(e=>!inEntry.has(e.title)&&!(S.calPlaced||{})[e.id]&&mins(e.e)<=mins(date===today()?nowT():'23:59')).forEach(e=>items.push({src:'cal',id:e.id,n:e.title,love:(S.ratings[e.id]||{}).v===1,b:blockAt(e.e,date).id,pending:true}));
-  hrDoneOn(date).filter(x=>!S.hrSeen[x.key]&&!inEntry.has(x.n)).forEach(x=>items.push({src:'hr',id:x.key,n:x.n,love:false,b:null,pending:true,hr:x}));
+  hrDoneOn(date).filter(x=>!S.hrSeen[x.key]&&!inEntry.has(x.n)).forEach(x=>items.push({src:'hr',id:x.key,n:x.n,love:false,b:x.t?blockAt(x.t,date).id:null,pending:true,hr:x}));
   return items;
 }
 function removeItem(it,date){
@@ -959,7 +959,11 @@ function openCheckin(_,edit){
     st.on=new Set(); st.love=new Set(); st.feel={};
     const since=sinceTs(st.date,st.time), until=st.date+'T'+st.time; st.since=since;
     S.events.filter(e=>e.kind==='deed'&&!e.attached&&e.ts.slice(0,16)<=until&&e.ts.slice(0,16)>addDays(st.date,-1)+'T'+st.time).forEach(e=>{e.acts.forEach(n=>st.on.add(n));(e.love||[]).forEach(n=>st.love.add(n)); Object.assign(st.feel,e.actFeel||{});});
-    st.hr=hrDoneOn(st.date).filter(x=>!S.hrSeen[x.key]); st.hr.forEach(x=>{ensureHrAct(x); st.on.add(x.n);});
+    // Weet Rise hoe laat je het deed, en was dat vóór je vorige check-in? Dan hoort het daar, niet nu.
+    const prevOf=t=>S.entries.filter(e=>e.date===st.date&&e.time>=t&&e.time<st.time&&!e.light).sort((a,b)=>a.time.localeCompare(b.time))[0];
+    const hrAll=hrDoneOn(st.date).filter(x=>!S.hrSeen[x.key]);
+    st.hrEarly=hrAll.filter(x=>x.t&&prevOf(x.t)).map(x=>({...x,to:prevOf(x.t).id}));
+    st.hr=hrAll.filter(x=>!st.hrEarly.some(y=>y.key===x.key)); st.hr.forEach(x=>{ensureHrAct(x); st.on.add(x.n);});
     [...calEventsOn(st.date).map(e=>({...e,d:st.date})),...calEventsOn(addDays(st.date,-1)).map(e=>({...e,d:addDays(st.date,-1)}))].filter(e=>inRange(e.d+'T'+e.e,since,until)).forEach(e=>{const n=aliasOf(e.title); const a=ensureAct(n); if(!a.g) a.g='agenda'; st.on.add(n); if((S.ratings[e.id]||{}).v===1) st.love.add(n);});
     st.outMin=0; { const a=new Date(since).getTime(), b=new Date(until).getTime(); const m=outMinIn(a,b);
       if(m>=5){ st.outMin=Math.round(m); ensureAct('buiten de deur'); st.on.add('buiten de deur');
@@ -1037,6 +1041,7 @@ function openCheckin(_,edit){
       const e={id:uid(),source:'lately',date:st.date,time,blockId:st.block||blockAt(time,st.date).id,blockManual:!!(st.blockSet||(st.edit&&st.edit.blockManual)),ans:{...st.ans},acts:[...st.on],love:[...st.love],actFeel:Object.fromEntries(Object.entries(st.feel||{}).filter(([n])=>st.on.has(n))),words:[...st.words],note:el.querySelector('#cN').value.trim()};
       if(st.outMin) e.out=st.outMin;
       e.acts.forEach(ensureAct); (st.hr||[]).forEach(x=>S.hrSeen[x.key]=1);
+      (st.hrEarly||[]).forEach(x=>{ const pe=S.entries.find(y=>y.id===x.to); if(!pe) return; ensureHrAct(x); pe.acts=pe.acts||[]; if(!pe.acts.includes(x.n)) pe.acts.push(x.n); S.hrSeen[x.key]=1; });
       if(st.edit){ e.id=st.edit.id; /* blok blijft wat je koos of wat het was */ e.source=st.edit.source; if(!e.note) e.note=st.edit.note||''; const i=S.entries.findIndex(x=>x.id===st.edit.id); if(i>=0) S.entries[i]=e; else S.entries.push(e); save(); close(); toast('Aangepast'); render(); syncNudge(); return; }
       const until=e.date+'T'+e.time; S.events.filter(x=>x.kind==='deed'&&!x.attached&&x.ts.slice(0,16)<=until).forEach(x=>x.attached=e.id);
       for(const [bid,x] of Object.entries(st.missAns||{})){ const mb=S.blocks.find(b=>b.id===bid); if(mb) S.entries.push({id:uid(),source:'lately',light:true,date:e.date,time:mb.time,blockId:bid,ans:{stemming:x},acts:[],love:[],words:[],note:''}); }
@@ -1423,9 +1428,10 @@ function hrDoneOn(date){return hrTasks().filter(t=>Array.isArray(t.completions)&
 function sterkLocal(){try{const v=localStorage.getItem('lately.bridge.beweging'); const d=v?JSON.parse(v):null; return d&&Array.isArray(d.days)?d:null;}catch(e){return null;}}
 function sterkDays(){const l=sterkLocal(); if(l) return l.days; return (S.sterkCache&&S.sterkCache.days)||[];}
 function sterkDoneOn(date){const d=sterkDays().find(x=>x&&x.date===date); if(!d) return []; const o=[];
-  if(d.calisthenics) o.push({n:'calisthenics',dur:20,key:'sterk-cali|'+date,sterk:true});
-  if(d.loopbandMin) o.push({n:'loopband',dur:d.loopbandMin,key:'sterk-loop|'+date,sterk:true});
-  if(d.wandelMin) o.push({n:'wandelen',dur:d.wandelMin,key:'sterk-wandel|'+date,sterk:true});
+  const tm=x=>typeof x==='string'&&/^\d\d:\d\d/.test(x)?x.slice(0,5):null; // tijd van aftikken in Rise (vanaf Rise 12-08a)
+  if(d.calisthenics) o.push({n:'calisthenics',dur:20,key:'sterk-cali|'+date,sterk:true,t:tm(d.caliAt)});
+  if(d.loopbandMin) o.push({n:'loopband',dur:d.loopbandMin,key:'sterk-loop|'+date,sterk:true,t:tm(d.loopAt)});
+  if(d.wandelMin) o.push({n:'wandelen',dur:d.wandelMin,key:'sterk-wandel|'+date,sterk:true,t:tm(d.wandelAt)});
   return o;}
 async function sterkPull(){ if(sterkLocal()||!dbxRT()) return; const d=await dbxDown('/sterk-data.json'); if(d&&d.bridge&&Array.isArray(d.bridge.days)){S.sterkCache={days:d.bridge.days,at:Date.now()}; save(true);} }
 function ensureHrAct(x){const a=ensureAct(x.n); if(x.sterk){ if(!a.g) a.g='beweging'; return; } a.hr=true; if(!a.g) a.g='huis'; if(a.spoon==null&&x.energy) a.spoon=-Math.min(5,Math.max(1,+x.energy||1));}
@@ -1550,7 +1556,7 @@ function deskImport(x){
 }
 // wat Lately aan je bureau vertelt: hoe je dag ervoor staat, en welk bordje past
 function deskStatus(){
-  const d=today(); const all=entriesOn(d); const es=all.filter(e=>!e.light&&pos(e)); const e=es[es.length-1]||all.filter(e=>pos(e)).pop()||null; const p=e?pos(e):null;
+  const d=today(); const es=entriesOn(d).filter(e=>!e.light); const e=es[es.length-1]; const p=e?pos(e):null;
   const z=p?p.zone:null; const plate=z==='rl'||z==='ol'||z==='rr'?1:z==='or'?2:null;
   const seed=hsh((e&&e.id)||d);
   const EN={rl:['Today is on the heavy side. A small plate is plenty, and thinking time counts too.','A heavy day. One small thing is enough today. Or just think, that counts.'],
@@ -1559,20 +1565,14 @@ function deskStatus(){
     or:['A full but good day. A medium plate keeps some energy for tonight.','Fun, and it cost something. Go for a medium plate.'],
     rr:['A lot already today. Keep writing light, a small plate is plenty.','You have done a lot. Writing can be small today.']};
   const en=z?EN[z][seed%EN[z].length]:'';
-  const from=addDays(d,-60), days={}, avg=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:null;
-  for(const x of S.entries){ if(x.date<from) continue; const a=x.ans||{}; const g=days[x.date]||(days[x.date]={m:[],e:[],s:[],n:0}); g.n++;
-    if(a.stemming!=null) g.m.push(a.stemming); if(a.energie!=null) g.e.push(a.energie); if(a.geluid!=null) g.s.push(a.geluid); }
-  const sc=v=>v==null?null:Math.max(1,Math.min(5,Math.round(1+v*4)));
-  for(const [k,g] of Object.entries(days)){ const m=avg(g.m), en=avg(g.e), so=avg(g.s); days[k]={checkins:g.n,mood:sc(m),energy:sc(en),sensory:so==null?null:6-sc(so)}; }
-  const last=all[all.length-1]; const lastTime=last?last.time:null;
-  return {date:d,at:Date.now(),zone:z,plate,en,label:dayLabel(d),checkins:all.length,lastTime,today:days[d]||null,days};
+  return {date:d,at:Date.now(),zone:z,plate,en,label:dayLabel(d)};
 }
 async function deskSync(force){
   if(!deskOn()) return; const t=await deskToken(); if(!t){ DESK.state='fout'; return; }
   try{
     const r=await fetch('https://content.dropboxapi.com/2/files/download',{method:'POST',headers:{Authorization:'Bearer '+t,'Dropbox-API-Arg':JSON.stringify({path:'/desk-to-lately.json'})}});
     if(r.ok){ DESK.n=deskImport(await r.json()); DESK.state='ok'; } else if(r.status===409) DESK.state='leeg'; else DESK.state='fout';
-    const st=deskStatus(); const sig=JSON.stringify([st.date,st.zone,st.en,st.checkins,st.days]);
+    const st=deskStatus(); const sig=st.date+st.zone+st.en;
     if(force||sig!==DESK.sent){ const u=await fetch('https://content.dropboxapi.com/2/files/upload',{method:'POST',headers:{Authorization:'Bearer '+t,'Content-Type':'application/octet-stream','Dropbox-API-Arg':JSON.stringify({path:'/lately-status.json',mode:'overwrite',mute:true})},body:JSON.stringify(st)}); if(u.ok) DESK.sent=sig; }
     DESK.at=Date.now(); if(DESK.n&&(TAB==='vandaag')) render();
   }catch(e){ DESK.state='fout'; }
