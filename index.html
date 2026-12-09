@@ -100,7 +100,7 @@ details>summary::-webkit-details-marker{display:none}
 <input type="file" id="fileJson" accept=".json,application/json" hidden>
 <script>
 "use strict";
-const VERSION='2026-12-08a';
+const VERSION='2026-12-09a';
 /* ================= Opslag ================= */
 const KEY='lately-v3';
 const DEF={
@@ -270,7 +270,7 @@ function outCardHTML(){ const o=curOut();
       <button class="btn" id="outEnd">Weer thuis</button>
       <button class="btn ghost small" id="outDel">Toch niet weg geweest</button></div>`; }
   const r=toUnrated();
-  if(r) return `<div class="card" id="outRate"><h3>Je was ${fmtDur((r.to-r.from)/60e3)} buiten de deur</h3><p class="muted">${tstr(new Date(r.from))}–${tstr(new Date(r.to))}${r.where.length?' · '+esc(r.where.join(', ')):''}. Hoe was dat?</p>
+  if(r) return `<div class="card" id="outRate"><h3>Je was ${fmtDur((r.to-r.from)/60e3)} buiten de deur</h3><p class="muted">${(()=>{const d=new Date(r.from), ds=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); return ds===today()?'Vandaag ':ds===addDays(today(),-1)?'Gisteren ':fmtDate(ds)+' ';})()}${tstr(new Date(r.from))}–${tstr(new Date(r.to))}${r.where.length?' · '+esc(r.where.join(', ')):''}. Hoe was dat?</p>
       <div class="opts" id="outV"><button class="opt" data-v="-1">kostte energie</button><button class="opt" data-v="0">neutraal</button><button class="opt" data-v="1">gaf energie</button></div>
       <button class="btn ghost small" id="outSkip">Klopt niet, weghalen</button></div>`;
   return `<button class="btn ghost" id="outGo">Ik ga de deur uit</button>`; }
