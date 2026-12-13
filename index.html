@@ -100,7 +100,7 @@ details>summary::-webkit-details-marker{display:none}
 <input type="file" id="fileJson" accept=".json,application/json" hidden>
 <script>
 "use strict";
-const VERSION='2026-12-09a';
+const VERSION='2026-12-13a';
 /* ================= Opslag ================= */
 const KEY='lately-v3';
 const DEF={
@@ -274,6 +274,19 @@ function outCardHTML(){ const o=curOut();
       <div class="opts" id="outV"><button class="opt" data-v="-1">kostte energie</button><button class="opt" data-v="0">neutraal</button><button class="opt" data-v="1">gaf energie</button></div>
       <button class="btn ghost small" id="outSkip">Klopt niet, weghalen</button></div>`;
   return `<button class="btn ghost" id="outGo">Ik ga de deur uit</button>`; }
+let outAsked=new Set();
+function askOutNow(){ if(TAB!=='vandaag'||document.querySelector('.sheet-bg')) return; const r=toUnrated(); if(!r||outAsked.has(r.id)) return; outAsked.add(r.id);
+  const d=new Date(r.from), ds=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+  const day=ds===today()?'':ds===addDays(today(),-1)?'gisteren ':fmtDate(ds)+' ';
+  const where=r.where||[];
+  sheet(`${friendHTML(`Welkom terug. Je was ${day}${fmtDur((r.to-r.from)/60e3)} buiten de deur, van ${tstr(new Date(r.from))} tot ${tstr(new Date(r.to))}. Hoe was dat?`)}
+    <div class="opts" id="aoV" style="flex-direction:column"><button class="opt" data-v="-1" style="padding:16px">kostte energie</button><button class="opt" data-v="0" style="padding:16px">neutraal</button><button class="opt" data-v="1" style="padding:16px">gaf energie</button></div>
+    <p class="muted" style="margin-top:10px">Waar was je? Mag je overslaan.</p><div class="chips" id="aoW">${whereOpts(r).map(n=>`<button class="chip ${where.includes(n)?'on':''}" data-n="${esc(n)}">${esc(n)}</button>`).join('')}</div>
+    <div class="row" style="margin-top:10px"><button class="btn ghost small grow" id="aoLater">Straks</button><button class="btn ghost small grow" id="aoDel">Klopt niet</button></div>`,(el,close)=>{
+    el.querySelectorAll('#aoW .chip').forEach(c=>c.onclick=()=>{ const n=c.dataset.n; r.where=r.where||[]; if(r.where.includes(n)) r.where=r.where.filter(x=>x!==n); else { ensureAct(n); r.where.push(n); } c.classList.toggle('on'); save(true); });
+    el.querySelector('#aoV').onclick=ev=>{ const b=ev.target.closest('.opt'); if(!b) return; rateOut(r,+b.dataset.v); C=null; save(); close(); toast('Genoteerd.'); render(); };
+    el.querySelector('#aoLater').onclick=()=>close();
+    el.querySelector('#aoDel').onclick=()=>{ S.outs=S.outs.filter(x=>x!==r); save(); close(); render(); }; }); }
 function bindOut(){
   const go=document.getElementById('outGo'); if(go) go.onclick=()=>{ startOut(Date.now(),'knop'); save(); toast('Fijn uitje. Tik op Weer thuis als je terug bent.'); render(); };
   const o=curOut();
@@ -337,13 +350,14 @@ function dayActs(date){ const s=new Set(); entriesOn(date).forEach(e=>(e.acts||[
 function explainDay(date){ const dd=dayData(); const d=dd.idx.get(date); if(!d||dd.days.length<14) return null;
   const heavy=d.heavy, light=d.light; if(!heavy&&!light) return {kind:'gewoon',why:[]};
   const NOT=/^(thuis|ontbijt|lunch|avondeten|tandenpoetsen|douchen|Jordy|Avery bij ons)$/;
-  const L=[...dayActs(date)].filter(n=>!NOT.test(n)).map(n=>dd.cnt[n]).filter(x=>x&&x.days>=4).map(x=>({n:x.n,p:x.heavy/x.days,q:x.light/x.days}));
+  const sf=new Set(steadyFactors());
+  const L=[...dayActs(date)].filter(n=>!NOT.test(n)&&!sf.has(n)).map(n=>dd.cnt[n]).filter(x=>x&&x.days>=4).map(x=>({n:x.n,p:x.heavy/x.days,q:x.light/x.days}));
   const why=heavy? L.filter(x=>x.p-dd.base>=.1&&!isResponse(x.n)).sort((a,b)=>b.p-a.p) : L.filter(x=>x.p<=dd.base-.1&&!(S.acts[x.n]&&S.acts[x.n].feel===-1)&&!/ongesteld|cyclus|menstruatie|pijn|hoofdpijn|buikpijn|ziek/i.test(x.n)&&grpOf(x.n)!=='lichaam'&&!['groggy','slecht geslapen','laat geslapen','vroeg wakker',"'s nachts wakker",'nachtmerries','Avery maakte me wakker'].includes(x.n)).sort((a,b)=>a.p-b.p);
   // wat er tussendoor kwam, telt altijd mee
   const tus=[...dayActs(date)].filter(n=>grpOf(n)==='tussen');
   const out=[...new Set([...(heavy?tus:[]),...why.map(x=>x.n)])].slice(0,3);
   if(heavy&&!out.length){ // niks wat bij jou opvalt: kijk dan naar wat er vandaag zelf zwaar woog
-    const sc={}; entriesOn(date).map(e=>[e,pos(e)]).filter(([e,p])=>p&&p.zone!=='g').forEach(([e,p])=>{ const w=p.zone==='rl'||p.zone==='rr'?2:1; (e.acts||[]).forEach(n=>{ const a=S.acts[n]; if(!a||isResponse(n)) return;
+    const sc={}; entriesOn(date).map(e=>[e,pos(e)]).filter(([e,p])=>p&&p.zone!=='g').forEach(([e,p])=>{ const w=p.zone==='rl'||p.zone==='rr'?2:1; (e.acts||[]).forEach(n=>{ const a=S.acts[n]; if(!a||isResponse(n)||sf.has(n)) return;
       const v=((a.spoon<0?2-a.spoon:0)+(n==='high masking'?2.5:0)+(a.feel===-1?1:0))*w; if(v>0) sc[n]=(sc[n]||0)+v; }); });
     const own=Object.entries(sc).sort((a,b)=>b[1]-a[1]).map(x=>x[0]).slice(0,3);
     if(own.length) return {kind:'zwaar',why:own,own:true}; }
@@ -468,6 +482,15 @@ function migrateGroups(){
   S.groupsV4=true; C=null;
 }
 // Check-ins opnieuw in het goede blok zetten (eerste van de ochtend = nacht).
+// Uit Daylio, maar in Lately nog nooit aangetikt (ook niet via agenda, Huisritme of I did a thing).
+function unusedActs(){ const used=new Set(); S.entries.filter(e=>e.source!=='daylio').forEach(e=>(e.acts||[]).forEach(n=>used.add(n))); S.events.forEach(ev=>(ev.acts||[]).forEach(n=>used.add(n)));
+  const inDaylio=new Set(); S.entries.filter(e=>e.source==='daylio').forEach(e=>(e.acts||[]).forEach(n=>inDaylio.add(n)));
+  return Object.keys(S.acts).filter(n=>inDaylio.has(n)&&!used.has(n)&&!S.acts[n].hidden&&!S.acts[n].weather&&!FACT.has(n)); }
+function migrateV8(){ if(S.v8) return; S.v8=true;
+  if(S.acts.snacks&&S.acts.snacks.feel!=='var') S.acts.snacks.feel='var';
+  if(S.acts.Rise&&S.acts.Rise.feel!==1) S.acts.Rise.feel=1;
+  if(S.acts.fastfood&&S.acts.fastfood.feel==null) S.acts.fastfood.feel=-1;
+  if(S.acts['Zwemles Avery']&&!grpOf('Zwemles Avery')&&S.groups.some(g=>g.id==='avery')) S.acts['Zwemles Avery'].g='avery'; }
 function reassignBlocks(){
   if(S.blocksV7) return; const bs=blocksSorted(); const by={};
   S.entries.filter(e=>e.source!=='daylio'&&!e.light).forEach(e=>(by[e.date]=by[e.date]||[]).push(e));
@@ -481,7 +504,21 @@ function reassignBlocks(){
 }
 // Rust met een omslagpunt: na zoveel blokken op een dag telt het niet meer als rust.
 // Rust, herstel en goed slapen zijn wat je dóét als het zwaar is, geen oorzaak.
-const isResponse=n=>isRest(n)||grpOf(n)==='herstel'||(grpOf(n)==='slaap'&&S.acts[n]&&S.acts[n].feel===1);
+// Geen oorzaak van een zware dag: rust/herstel en goed slapen (wat je dóét als het zwaar is), snacks (wisselt),
+// en beweging (Rise, loopband…) die je meestal juist goed doet.
+const isResponse=n=>isRest(n)||grpOf(n)==='herstel'||(grpOf(n)==='slaap'&&S.acts[n]&&S.acts[n].feel===1)||/snack/i.test(n)||grpOf(n)==='beweging'||n==='Rise';
+// Wat de laatste twee weken bijna elke dag speelt, is achtergrond en geen oorzaak van die ene dag.
+function steadyFactors(){ const c=cache(); if(c.sf) return c.sf; const ds=[];
+  for(let i=0;i<14;i++){ const d=addDays(today(),-i); if(S.entries.some(e=>e.date===d&&!e.light&&e.source!=='daylio')) ds.push(d); }
+  const cnt={}; ds.forEach(d=>dayActs(d).forEach(n=>cnt[n]=(cnt[n]||0)+1));
+  const NOTS=/^(thuis|ontbijt|lunch|avondeten|tandenpoetsen|douchen|Jordy|Avery bij ons|alleen)$/;
+  const wx=n=>grpOf(n)==='weer'||(S.acts[n]&&S.acts[n].weather);
+  return c.sf=ds.length>=7?Object.keys(cnt).filter(n=>cnt[n]/ds.length>=.6&&!NOTS.test(n)&&(!isCtx(n)||wx(n))).sort((a,b)=>cnt[b]-cnt[a]):[]; }
+const steadyShow=()=>{ const dd=dayData(); return steadyFactors().filter(n=>{ if(['medicatie','eten','gezond'].includes(grpOf(n))||isResponse(n)) return false; if((grpOf(n)==='weer'||(S.acts[n]&&S.acts[n].weather))&&n!=='korte dag') return false; const x=dd.cnt[n]; return x&&x.days>=4&&x.heavy/x.days>=dd.base+.05; }); };
+// Fastfood: hoeveel dagen achter elkaar (tot en met deze dag), zonder dat je ook zelf kookte.
+function ffStreak(date){ const c=cache(); c.ff=c.ff||{}; if(c.ff[date]!=null) return c.ff[date];
+  const has=d=>S.entries.some(e=>e.date===d&&(e.acts||[]).includes('fastfood')&&!(e.acts||[]).includes('zelf gekookt'));
+  let k=0, d=date; while(k<7&&has(d)){ k++; d=addDays(d,-1); } return c.ff[date]=k; }
 function restCount(n,date,time){ return S.entries.filter(e=>e.date===date&&!e.light&&(!time||e.time<=time)&&(e.acts||[]).includes(n)).length; }
 function restOn(n,date,time){ if(!isRest(n)) return false; const a=S.acts[n]; return !(a&&a.restMax&&date&&restCount(n,date,time)>a.restMax); }
 const seasonOf=d=>{const m=+d.slice(5,7);return m===12||m<=2?'winter':m<=5?'lente':m<=8?'zomer':'herfst';};
@@ -556,7 +593,9 @@ function raw(e){
   const body=(e.acts||[]).filter(n=>grpOf(n)==='lichaam').length; if(body) Cc.push(Math.min(.85,.55+.15*body));
   // Gewone dingen (eten, verzorging, medicatie, slaap) maken een moment niet 'leuk'. Alleen als jij ze ♥ of een schuifje gaf.
   const ROUTINE=new Set(['eten','gezond','medicatie','slaap','huis']);
-  const fl=(e.acts||[]).filter(n=>!isCtx(n)&&grpOf(n)!=='lichaam').map(n=>{ if(e.actFeel&&e.actFeel[n]!=null) return e.actFeel[n]; if((e.love||[]).includes(n)) return 1; const f=S.acts[n]&&S.acts[n].feel; if(typeof f!=='number') return 0; return ROUTINE.has(grpOf(n))&&f>0?0:f; }).filter(x=>x);
+  const cooked=(e.acts||[]).includes('zelf gekookt');
+  if((e.acts||[]).includes('fastfood')&&!cooked&&ffStreak(e.date)>=2) Cc.push(.55);
+  const fl=(e.acts||[]).filter(n=>!isCtx(n)&&grpOf(n)!=='lichaam'&&!(n==='fastfood'&&cooked)).map(n=>{ if(e.actFeel&&e.actFeel[n]!=null) return e.actFeel[n]; if((e.love||[]).includes(n)) return 1; const f=S.acts[n]&&S.acts[n].feel; if(typeof f!=='number') return 0; return ROUTINE.has(grpOf(n))&&f>0?0:f; }).filter(x=>x);
   if(fl.length) V.push(Math.max(-1,Math.min(1,avg(fl)*1.2)));
   const sp=(e.acts||[]).map(n=>spoonOf(n)).filter(x=>x!=null&&x<0);
   if(sp.length) Cc.push(Math.min(1,-sp.reduce((a,b)=>a+b,0)/8));
@@ -684,6 +723,52 @@ function restPool(){ const c=cache(); if(c.rp) return c.rp; const from=addDays(t
   return c.rp=names.slice(0,8).map(n=>own.get(n)||{n,kid:true}); }
 function restNow(date,time){ const pool=restPool(); if(meOut(date,time)) return pool.map(r=>({...r,ok:false,out:true})); const away=kidAway(date,time); return pool.map(r=>({...r,ok:away||r.kid})); }
 
+/* ================= Wat jou omhoog helpt ================= */
+// Per ding: hoe je volgende check-in was vergeleken met de vorige (energie + stemming), als je het daartussen deed.
+function liftList(){ const c=cache(); if(c.lift) return c.lift; const from=addDays(today(),-60);
+  const sc=e=>{ const a=e.ans||{}; const xs=[a.energie,a.stemming].filter(x=>x!=null); return xs.length?avg(xs):null; };
+  const by={}; S.entries.filter(e=>e.source!=='daylio'&&!e.light&&e.date>=from).forEach(e=>(by[e.date]=by[e.date]||[]).push(e));
+  S.events.filter(ev=>ev.kind==='deed'&&ev.date>=from).forEach(ev=>{ const es=by[ev.date]; if(!es) return; });
+  const L={};
+  Object.values(by).forEach(es=>{ es.sort((a,b)=>a.time.localeCompare(b.time));
+    for(let i=1;i<es.length;i++){ const a=sc(es[i-1]), b=sc(es[i]); if(a==null||b==null) continue; const dl=b-a, prev=new Set(es[i-1].acts||[]);
+      new Set(es[i].acts||[]).forEach(n=>{ if(prev.has(n)) return; const x=L[n]=L[n]||{n,k:0,up:0,sum:0}; x.k++; x.sum+=dl; if(dl>0) x.up++; }); } });
+  const bad=n=>{ const a=S.acts[n]; return !a||a.hidden||a.weather||a.feel===-1||isCtx(n)||FACT.has(n)||isHeavyCare(n)||['lichaam','medicatie','slaap','agenda','tussen'].includes(grpOf(n))||/^(thuis|ontbijt|lunch|avondeten|tandenpoetsen|douchen|buiten de deur)$/.test(n); };
+  return c.lift=Object.values(L).filter(x=>x.k>=3&&!bad(x.n)).map(x=>({...x,m:x.sum/x.k})).filter(x=>x.m>=.06&&x.up/x.k>=.5).sort((a,b)=>b.m-a.m); }
+// Klein en nu te doen in Huisritme: kort (≤10 min), licht (energie ≤2), en aan de beurt.
+function hrSmall(){ return hrTasks().filter(t=>t&&t.name&&(+t.durationMinutes||99)<=10&&(+t.energy||9)<=2&&(+t.intervalDays||7)<=14&&!(t.snoozedUntil&&t.snoozedUntil>today())).filter(t=>{
+    const cs=(t.completions||[]).slice().sort(); const last=cs[cs.length-1]; if(last===today()) return false; return !last||addDays(last,+t.intervalDays||7)<=today(); })
+  .map(t=>({t,k:(t.completions||[]).filter(d=>d>=addDays(today(),-60)).length})).sort((a,b)=>b.k-a.k).map(x=>x.t); }
+const doable=n=>['rust','herstel','hobby','beweging','huis'].includes(grpOf(n))||isRest(n);
+// Eén klein ding voor nu: rust als je laag zit, een kleintje als er wat ruimte is.
+function smallStep(){ const d=today(), t=nowT(); if(curOut()||mins(t)>=mins(lastBlock().time)-30||mins(t)<mins(blocksSorted()[0].time)) return null;
+  if(S.stepSkip&&S.stepSkip>Date.now()) return null;
+  const last=entriesOn(d).filter(e=>!e.light).slice(-1)[0]; if(!last) return null; const p=pos(last); if(!p) return null;
+  const a=last.ans||{}; const low=p.zone==='rl'||p.zone==='rr'||(a.energie!=null&&a.energie<=.34)||a.thee===0;
+  const lift=liftList(); const hint=n=>{ const x=lift.find(y=>y.n===n); return x?x:null; };
+  const restOk=restNow(d,t).filter(r=>r.ok).map(r=>r.n);
+  const seed=hsh(d+t.slice(0,2));
+  if(low){ const m=n=>{const x=hint(n); return x?x.m:0;};
+    const pool=[...new Set([...restOk,...lift.filter(x=>isRest(x.n)).map(x=>x.n)])].filter(n=>!/^(in bed|Op de bank)$/.test(n));
+    const opts=pool.map((n,i)=>[n,m(n)+((seed+i)%5)*.01]).sort((a,b)=>b[1]-a[1]).map(x=>x[0]).slice(0,3); if(!opts.length) return null;
+    const h=opts.map(hint).find(Boolean);
+    const lines=[`Even iets kleins voor jezelf? ${cap(joinNice(opts))}.`,`Wat zou nu een beetje zachter zijn? ${cap(joinNice(opts))}.`,`Geen klusjes nu. Wel misschien ${joinNice(opts)}.`];
+    return {low:true,opts,txt:lines[seed%lines.length]+(h?` Na ${h.n} ging je volgende check-in vaak iets omhoog.`:'')}; }
+  const sm=hrSmall().slice(0,5); const task=sm.length?sm[seed%sm.length]:null; const acts=lift.filter(x=>['beweging','hobby'].includes(grpOf(x.n))&&x.n!=='Rise').map(x=>x.n).slice(0,3); const act=acts.length?acts[seed%acts.length]:null;
+  const opts=[task&&task.name,act].filter(Boolean); if(!opts.length) return null;
+  let txt=task?[`Zin in een kleintje? ${task.name} kost ${task.durationMinutes} minuten, en dan heb je toch weer iets gedaan.`,`Er is wat ruimte. ${task.name} is maar ${task.durationMinutes} minuten.`,`Een klein klusje dat nu past: ${task.name} (${task.durationMinutes} min).`][seed%3]:'';
+  if(act){ const h=hint(act); txt+=(txt?' ':'')+(task?`Of ${act}`:`Zin in ${act}?`)+(h?`, daarna ging het vaak iets beter.`:'.'); }
+  return {low:false,opts,task,txt}; }
+function smallStepHTML(){ const x=smallStep(); if(!x) return '';
+  return `<div class="card" id="stepCard"><h3>${x.low?'Iets kleins voor jezelf':'Een kleintje'}</h3><p class="muted">${esc(x.txt)}</p><div class="chips">${x.opts.map(n=>`<button class="chip" data-n="${esc(n)}">${esc(n)} gedaan</button>`).join('')}<button class="chip" id="stepNo">niet nu</button></div></div>`; }
+function bindStep(){ const c=document.getElementById('stepCard'); if(!c) return;
+  c.querySelectorAll('[data-n]').forEach(b=>b.onclick=()=>{ const n=b.dataset.n; const x=smallStep(); const a=ensureAct(n); if(x&&x.task&&x.task.name===n){ if(!a.g) a.g='huis'; a.hr=true; }
+    const ev={id:uid(),kind:'deed',ts:today()+'T'+nowT(),date:today(),acts:[n],love:[],when:'nu'}; attachDeed(ev); S.events.push(ev); S.stepSkip=Date.now()+90*60e3; save();
+    toast(x&&x.task&&x.task.name===n?'Gedaan. Tik het ook af in Huisritme.':'Gedaan. Fijn.'); render(); });
+  document.getElementById('stepNo').onclick=()=>{ S.stepSkip=Date.now()+90*60e3; save(true); render(); }; }
+function liftHTML(){ const L=liftList().slice(0,6); if(!L.length) return '';
+  return `<div class="card"><h3>Wat jou omhoog hielp</h3><p class="muted">Deed je dit tussen twee check-ins, dan was je energie en stemming bij de volgende vaak iets beter. Uit je laatste twee maanden.</p><ul class="list">${L.map(x=>`<li style="flex-direction:row;justify-content:space-between"><span>${esc(x.n)}</span><span class="muted">${x.up} van ${x.k} keer</span></li>`).join('')}</ul></div>`; }
+
 /* ================= De vriendin ================= */
 const entriesOn=d=>S.entries.filter(e=>e.date===d).sort((a,b)=>a.time.localeCompare(b.time));
 function joinNice(a,w){w=w||'of';return a.length<2?a.join(''):a.slice(0,-1).join(', ')+' '+w+' '+a.slice(-1);}
@@ -705,6 +790,7 @@ function friendFor(e){
   if(e.ans&&e.ans.thee!=null&&e.ans.thee<=.5) why.push(e.ans.thee===0?'thee zetten even niet lukt':'thee zetten moeite kost');
   if((e.acts||[]).includes('high masking')) why.push('je veel aan het maskeren was'); else if((e.acts||[]).includes('masking')) why.push('je aan het maskeren was');
   { const om=outSince(e); if(om>=120) why.push('je '+fmtDur(om)+' buiten de deur was'); }
+  { const k=(e.acts||[]).includes('fastfood')&&!(e.acts||[]).includes('zelf gekookt')?ffStreak(date):0; if(k>=2) why.push(`je al ${k} dagen achter elkaar fastfood at`); }
   if((e.words||[]).includes('done')) why.push('je er klaar mee bent'); else if((e.words||[]).includes('exhausted')) why.push('je uitgeput bent');
   if(label==='boven een gewone dag') why.push('je dag al voller is dan normaal');
   const ev=S.events.filter(x=>x.kind==='gebeurde'&&x.date===date&&x.ts.slice(11,16)<=time).slice(-1)[0];
@@ -885,6 +971,7 @@ function vVandaag(){
   { const hs=hulpState(); if(hs&&!hs.ok) h+=`<div class="card" style="border-color:${hs.fixed?'var(--zg)':'var(--zo)'}"><h3>${hs.fixed?'Herinneringen hersteld':'Herinneringen staan stil'}</h3><p class="muted">${esc(hs.txt)}</p>${hs.fixed?'':'<button class="btn ghost small" id="hulpFix">Opnieuw proberen</button>'}</div>`; }
   { try{ h+=weekAheadHTML(true); }catch(e){} }
   h+=planCardHTML();
+  try{ h+=smallStepHTML(); }catch(e){}
   if(mins(nowT())>=mins(blocksSorted().slice(-2)[0].time)-30&&es.some(e=>!e.light)){ try{ h+=dayExplainHTML(d)+forecastHTML(d); }catch(e){} }
   h+=`<div class="card"><h3>Rustmoment</h3><div class="chips" id="restChips">${rn.map(r=>`<button class="chip ${r.ok?'':'dim'}" data-n="${esc(r.n)}">${esc(r.n)}</button>`).join('')}</div>
     ${rn.some(r=>r.out)?`<p class="muted">Je bent nu buiten de deur. Even zitten en rustig ademen telt ook. Deze zijn voor straks thuis.</p>`:rn.some(r=>!r.ok)?`<p class="muted">Grijs lukt meestal beter als Avery niet thuis is.</p>`:''}<p class="muted">Tik aan wat je doet. Rust telt als gedaan.</p></div>`;
@@ -899,7 +986,7 @@ function vVandaag(){
   h+='</div>'; app.innerHTML=h;
   const g=document.getElementById('goCheck'); if(g) g.onclick=()=>openCheckin();
   const hf=document.getElementById('hulpFix'); if(hf) hf.onclick=()=>{toast('Even kijken…'); checkHulp(true);};
-  bindDone(document.getElementById('doneCard'),d,render); bindOut();
+  bindDone(document.getElementById('doneCard'),d,render); bindOut(); bindStep(); setTimeout(askOutNow,400);
   document.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>{const e=S.entries.find(x=>x.id===b.dataset.edit); if(e) openCheckin(null,e);});
   document.getElementById('qEvent').onclick=openEvent; document.getElementById('qDid').onclick=()=>openDid();
   const a=document.getElementById('askBtn'); if(a) a.onclick=openAsk; bindRateCard(); const wb=document.getElementById('wkBtn'); if(wb) wb.onclick=openWeek;
@@ -1296,7 +1383,7 @@ function vInzichten(){
     h+=friendHTML(a>b+3?`Op dagen dat je overdag even rustte, liep je avond in ${a}% van de keren nog goed. Zonder rust was dat ${b}%. Rust is geen verloren tijd. Het is tijd die je terugkrijgt.`:
       `Rust overdag en een goede avond hangen bij jou nog niet duidelijk samen (${a}% tegen ${b}%). Ik blijf kijken. Tik rust ook gewoon aan, dan zie ik het beter.`);
   }
-  h+=trendsHTML(); h+=outInsightHTML(); try{ h+=insightsExtraHTML(); }catch(e){}
+  h+=trendsHTML(); h+=liftHTML(); h+=outInsightHTML(); try{ h+=insightsExtraHTML(); }catch(e){}
   // rust en herstel pak je óp zware momenten; die kosten je niks, ze volgen erop
   const cost=an.acts.filter(a=>a.eff<-3&&!isResponse(a.n)).sort((a,b)=>a.eff-b.eff).slice(0,8), gain=an.acts.filter(a=>a.eff>3).sort((a,b)=>b.eff-a.eff).slice(0,8);
   h+=`<div class="card"><h3>Kost je meestal energie</h3><p class="muted">Het blok daarna ben je zwaarder dan normaal op dat tijdstip.</p><div class="chips">${cost.map(a=>`<span class="chip">${esc(a.n)}</span>`).join('')||'<span class="muted">Nog niets duidelijks.</span>'}</div>
@@ -1337,7 +1424,10 @@ function vInst(){
   const actN=Object.keys(S.acts).filter(n=>!S.acts[n].weather).sort((a,b)=>a.localeCompare(b));
   const todo=actN.filter(n=>S.acts[n].feel==null&&!S.acts[n].hidden).length;
   h+=sec('sGroups','Groepen',`<p class="muted">Zo staan je activiteiten bij het inchecken. Pas namen en volgorde aan, of maak een eigen groep. "Eromheen" is voor wie, waar en hoe het eromheen was.</p><ul class="list" id="gL">${S.groups.map((g,i)=>`<li data-gi="${i}" style="flex-direction:row;align-items:center;gap:6px"><input type="text" class="gn grow" value="${esc(g.name)}"><button class="chip gc ${g.ctx?'on':''}">${g.ctx?'eromheen':'activiteit'}</button><button class="btn ghost small gu">↑</button><button class="btn ghost small gd">↓</button><button class="btn ghost small gx">✕</button></li>`).join('')}</ul><button class="btn ghost small" id="gAdd">+ Groep</button>`);
-  h+=sec('sActs','Activiteiten',`<p class="muted">Per activiteit: meestal negatief, neutraal of positief, en of het rust is. Is het de ene keer zwaar en de andere keer fijn, kies dan <b>wisselt</b>: dan krijg je bij het aantikken een schuifje.</p>${todo?`<button class="btn" id="walk">Langsgaan (${todo} te doen)</button>`:''}
+  { const ov=Object.keys(S.acts).filter(n=>!grpOf(n)&&!S.acts[n].hidden&&!S.acts[n].weather).sort((a,b)=>a.localeCompare(b));
+    h+=sec('sOverig','Overig'+(ov.length?` (${ov.length})`:''),`<p class="muted">Dingen die nog in geen groep staan. Kies waar ze heen moeten, of maak een nieuwe groep.</p>${ov.length?`<ul class="list" id="ovL">${ov.map(n=>`<li data-n="${esc(n)}" style="flex-direction:row;align-items:center;gap:6px"><span class="grow">${esc(n)}</span><select class="og" style="max-width:150px"><option value="">Overig</option>${S.groups.map(g=>`<option value="${g.id}">${esc(g.name)}</option>`).join('')}<option value="_new">+ nieuwe groep…</option></select><button class="btn ghost small oh">verberg</button></li>`).join('')}</ul>`:'<p class="muted">Alles staat in een groep.</p>'}`); }
+  const unused=unusedActs();
+  h+=sec('sActs','Activiteiten',`${unused.length?`<button class="btn ghost" id="hideUnused">Verberg wat je in Lately nooit gebruikte (${unused.length})</button><p class="muted">Dingen uit Daylio die je in Lately nog nooit aantikte. Ze blijven bewaard voor je oude check-ins, en je haalt ze hieronder terug met "verborgen".</p>`:''}`+`<p class="muted">Per activiteit: meestal negatief, neutraal of positief, en of het rust is. Is het de ene keer zwaar en de andere keer fijn, kies dan <b>wisselt</b>: dan krijg je bij het aantikken een schuifje.</p>${todo?`<button class="btn" id="walk">Langsgaan (${todo} te doen)</button>`:''}
     <div class="row"><input type="text" id="aF" class="grow" placeholder="Zoek of typ een nieuwe…"><button class="btn ghost small" id="aNew">+ Nieuw</button></div><ul class="list" id="aL"></ul>
     <button class="btn ghost" id="aReset">Alle keuzes wissen (opnieuw beginnen)</button><p class="muted">Wist bij alle activiteiten negatief/neutraal/positief/wisselt, rust en spoons. De activiteiten zelf en je check-ins blijven staan.</p>`);
   h+=sec('sImp','Daylio importeren',`<p class="muted">In Daylio: Meer → Exporteer gegevens → CSV. Dubbele check-ins worden overgeslagen.</p><button class="btn" id="imp">CSV kiezen</button><p class="muted">Nu: ${S.entries.filter(e=>e.source==='daylio').length} uit Daylio, ${S.entries.filter(e=>e.source==='lately').length} in Lately.</p>`);
@@ -1380,6 +1470,11 @@ function vInst(){
     li.querySelector('.gu').onclick=()=>{if(i>0){[S.groups[i-1],S.groups[i]]=[S.groups[i],S.groups[i-1]];re();}};
     li.querySelector('.gd').onclick=()=>{if(i<S.groups.length-1){[S.groups[i+1],S.groups[i]]=[S.groups[i],S.groups[i+1]];re();}};
     li.querySelector('.gx').onclick=()=>ask(`Groep "${g.name}" weghalen? De activiteiten erin komen bij Overig. Je check-ins blijven bewaard.`,'Weghalen',()=>{for(const n in S.acts) if(S.acts[n].g===g.id) S.acts[n].g=null; S.groups.splice(i,1); C=null; re();});});
+  document.querySelectorAll('#ovL li').forEach(li=>{ const n=li.dataset.n, a=S.acts[n];
+    li.querySelector('.og').onchange=e=>{ const v=e.target.value; if(v==='_new'){ sheet(`<h3>Nieuwe groep</h3><input type="text" id="ngN" placeholder="Naam van de groep"><button class="btn" id="ngOk">Maken en ${esc(n)} erin zetten</button>`,(el,close)=>{ el.querySelector('#ngOk').onclick=()=>{ const nm=el.querySelector('#ngN').value.trim(); if(!nm) return; const g={id:uid(),name:nm}; S.groups.push(g); a.g=g.id; C=null; close(); re(); toast('Groep gemaakt'); }; }); e.target.value=''; return; }
+      a.g=v||null; a.weather=a.g==='weer'; C=null; re(); toast('Verplaatst'); };
+    li.querySelector('.oh').onclick=()=>{ a.hidden=true; re(); }; });
+  { const hu=document.getElementById('hideUnused'); if(hu) hu.onclick=()=>{ const L=unusedActs(); ask(`${L.length} dingen verbergen die je in Lately nooit gebruikte? Je oude check-ins blijven zoals ze zijn.`,'Verbergen',()=>{ L.forEach(n=>S.acts[n].hidden=true); C=null; re(); toast('Verborgen'); }); }; }
   document.getElementById('gAdd').onclick=()=>{S.groups.push({id:uid(),name:'Nieuwe groep'}); re();};
   const aL=document.getElementById('aL'), aF=document.getElementById('aF');
   function drawActs(){const f=aF.value.trim().toLowerCase(); const list=actN.filter(n=>!f||n.toLowerCase().includes(f));
@@ -1673,7 +1768,7 @@ function weekReview(end){
   const good=days.reduce((h,d)=>h+goodHours(entriesOn(d)),0);
   const costSet=new Set(an.acts.filter(a=>a.eff<-3&&!isResponse(a.n)).map(a=>a.n)), gainSet=new Set(an.acts.filter(a=>a.eff>3).map(a=>a.n));
   const NOT=/sleep|slaap|night|nacht|evening|morning|ochtend|avond|wake/i;
-  const costs=Object.keys(cnt).filter(n=>costSet.has(n)&&!NOT.test(n)).sort((a,b)=>cnt[b]-cnt[a]).slice(0,3);
+  const sfS=new Set(steadyShow()); const costs=Object.keys(cnt).filter(n=>costSet.has(n)&&!NOT.test(n)&&!sfS.has(n)).sort((a,b)=>cnt[b]-cnt[a]).slice(0,3);
   const gains=Object.keys(cnt).filter(n=>(gainSet.has(n)||isRest(n))&&!NOT.test(n)).sort((a,b)=>cnt[b]-cnt[a]).slice(0,3);
   const asks=S.events.filter(e=>e.kind==='tussen'&&days.includes(e.date));
   const per=days.map(d=>{const z=entriesOn(d).map(pos).filter(Boolean);if(!z.length)return '';const r=z.filter(x=>x.zone==='rl'||x.zone==='rr').length/z.length,g=z.filter(x=>x.zone==='g').length/z.length;return r>=.5?'zr':g>=.5?'zg':'zo';});
@@ -1682,6 +1777,7 @@ function weekReview(end){
   if(heavy) t+=`Er waren ${heavy} zware momenten${green?`, en ${green} keer zat je op je plek`:''}. `; else if(green) t+=`${green} keer zat je op je plek. `;
   if(costs.length) t+=`Wat vaak samenging met de zware momenten: ${joinNice(costs,'en')}. `;
   if(gains.length) t+=`Wat je hielp: ${joinNice(gains,'en')}. `;
+  { const sf=steadyShow().slice(0,4); if(sf.length) t+=`Wat deze weken bijna elke dag meespeelt: ${joinNice(sf.map(factLabel),'en')}. Dat telt Lately als achtergrond, niet als oorzaak van één dag. `; }
   if(asks.length) t+=`Het was een paar dagen stiller, en dat is oké. `;
   t+='Je hebt het gedaan. Niet perfect, wel echt.';
   return {t,days,per,good:Math.round(good),done:done.length,rest,top:Object.entries(cnt).sort((a,b)=>b[1]-a[1]).slice(0,10)};
@@ -1786,7 +1882,7 @@ function startLinks(){
 }
 
 /* ---------- Start ---------- */
-migrateGroups(); reassignBlocks(); cleanV6(); save();
+migrateGroups(); reassignBlocks(); cleanV6(); migrateV8(); save();
 render(); setInterval(applyTheme,60000);
 // Stuur je herinneringen bij elke keer openen naar de hulp, zodat die altijd weet wanneer hij je moet seinen.
 setTimeout(()=>{ if(linked()){ pushConfig(); checkHulp(); } deskSync(); },1500); document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible'){ if(linked()){ pushConfig(); checkHulp(); } deskSync(); } });
