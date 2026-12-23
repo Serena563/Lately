@@ -100,7 +100,7 @@ details>summary::-webkit-details-marker{display:none}
 <input type="file" id="fileJson" accept=".json,application/json" hidden>
 <script>
 "use strict";
-const VERSION='2026-12-18a';
+const VERSION='2026-12-22a';
 /* ================= Opslag ================= */
 const KEY='lately-v3';
 const DEF={
@@ -275,16 +275,24 @@ function outCardHTML(){ const o=curOut();
       <button class="btn ghost small" id="outSkip">Klopt niet, weghalen</button></div>`;
   return `<button class="btn ghost" id="outGo">Ik ga de deur uit</button>`; }
 let outAsked=new Set();
-function askOutNow(){ if(TAB!=='vandaag'||document.querySelector('.sheet-bg')) return; const r=toUnrated(); if(!r||outAsked.has(r.id)) return; outAsked.add(r.id);
+function askOutNow(){ if(TAB!=='vandaag'||document.querySelector('.sheet-bg')) return; const r=toUnrated(); if(!r||outAsked.has(r.id)) return; outAsked.add(r.id); outSheet(r,true); }
+function outSheet(r,welcome,preV){
   const d=new Date(r.from), ds=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
   const day=ds===today()?'':ds===addDays(today(),-1)?'gisteren ':fmtDate(ds)+' ';
   const where=r.where||[];
-  sheet(`${friendHTML(`Welkom terug. Je was ${day}${fmtDur((r.to-r.from)/60e3)} buiten de deur, van ${tstr(new Date(r.from))} tot ${tstr(new Date(r.to))}. Hoe was dat?`)}
-    <div class="opts" id="aoV" style="flex-direction:column"><button class="opt" data-v="-1" style="padding:16px">kostte energie</button><button class="opt" data-v="0" style="padding:16px">neutraal</button><button class="opt" data-v="1" style="padding:16px">gaf energie</button></div>
-    <p class="muted" style="margin-top:10px">Waar was je? Mag je overslaan.</p><div class="chips" id="aoW">${whereOpts(r).map(n=>`<button class="chip ${where.includes(n)?'on':''}" data-n="${esc(n)}">${esc(n)}</button>`).join('')}</div>
-    <div class="row" style="margin-top:10px"><button class="btn ghost small grow" id="aoLater">Straks</button><button class="btn ghost small grow" id="aoDel">Klopt niet</button></div>`,(el,close)=>{
-    el.querySelectorAll('#aoW .chip').forEach(c=>c.onclick=()=>{ const n=c.dataset.n; r.where=r.where||[]; if(r.where.includes(n)) r.where=r.where.filter(x=>x!==n); else { ensureAct(n); r.where.push(n); } c.classList.toggle('on'); save(true); });
-    el.querySelector('#aoV').onclick=ev=>{ const b=ev.target.closest('.opt'); if(!b) return; rateOut(r,+b.dataset.v); C=null; save(); close(); toast('Genoteerd.'); render(); };
+  let v=preV!=null?preV:(r.v!=null?r.v:null);
+  sheet(`${friendHTML(`${welcome?'Welkom terug. ':''}Je was ${day}${fmtDur((r.to-r.from)/60e3)} buiten de deur, van ${tstr(new Date(r.from))} tot ${tstr(new Date(r.to))}.`)}
+    <div class="card"><h3>Waar was je, wat deed je?</h3><p class="muted">Tik aan wat klopt, meer mag ook. Mag je overslaan.</p><div class="chips" id="aoW">${whereOpts(r).map(n=>`<button class="chip ${where.includes(n)?'on':''}" data-n="${esc(n)}">${esc(n)}</button>`).join('')}</div>
+    <div class="row" style="margin-top:8px"><input type="text" id="aoNew" placeholder="Iets anders…" class="grow"><button class="btn ghost small" id="aoAdd">+</button></div></div>
+    <div class="card"><h3>Hoe was het?</h3><div class="opts" id="aoV">${[[-1,'kostte energie'],[0,'neutraal'],[1,'gaf energie']].map(([x,l])=>`<button class="opt ${v===x?'on':''}" data-v="${x}">${l}</button>`).join('')}</div></div>
+    <button class="btn" id="aoOk">Klaar</button>
+    <div class="row" style="margin-top:8px"><button class="btn ghost small grow" id="aoLater">Straks</button><button class="btn ghost small grow" id="aoDel">Klopt niet, weghalen</button></div>`,(el,close)=>{
+    const tog=c=>{ const n=c.dataset.n; r.where=r.where||[]; if(r.where.includes(n)) r.where=r.where.filter(x=>x!==n); else { ensureAct(n); r.where.push(n); } c.classList.toggle('on'); save(true); };
+    el.querySelectorAll('#aoW .chip').forEach(c=>c.onclick=()=>tog(c));
+    el.querySelector('#aoAdd').onclick=()=>{ const n=el.querySelector('#aoNew').value.trim(); if(!n) return; S.outWhere=[...new Set([...(S.outWhere||[]),n])]; ensureAct(n); r.where=[...new Set([...(r.where||[]),n])]; save(true);
+      const b=document.createElement('button'); b.className='chip on'; b.dataset.n=n; b.textContent=n; b.onclick=()=>tog(b); el.querySelector('#aoW').appendChild(b); el.querySelector('#aoNew').value=''; };
+    el.querySelector('#aoV').onclick=ev=>{ const b=ev.target.closest('.opt'); if(!b) return; const x=+b.dataset.v; v=v===x?null:x; el.querySelectorAll('#aoV .opt').forEach(o=>o.classList.toggle('on',+o.dataset.v===v)); };
+    el.querySelector('#aoOk').onclick=()=>{ if(v!=null) rateOut(r,v); C=null; save(); close(); if(v!=null) toast('Genoteerd.'); render(); };
     el.querySelector('#aoLater').onclick=()=>close();
     el.querySelector('#aoDel').onclick=()=>{ S.outs=S.outs.filter(x=>x!==r); save(); close(); render(); }; }); }
 function bindOut(){
@@ -298,7 +306,7 @@ function bindOut(){
     document.getElementById('outEnd').onclick=()=>{ const r=endOut(Math.max(o.from,Date.now()-back*60e3),'knop'); save(); toast(r?'Welkom thuis.':'Korter dan 5 minuten, die tel ik niet.'); render(); };
     document.getElementById('outDel').onclick=()=>{ S.outs=S.outs.filter(x=>x!==o); save(); render(); }; }
   const r=toUnrated(); const v=document.getElementById('outV');
-  if(r&&v) v.onclick=e=>{const b=e.target.closest('.opt'); if(!b) return; rateOut(r,+b.dataset.v); C=null; save(); toast('Genoteerd.'); render();};
+  if(r&&v) v.onclick=e=>{const b=e.target.closest('.opt'); if(!b) return; outSheet(r,false,+b.dataset.v); };
   const sk=document.getElementById('outSkip'); if(r&&sk) sk.onclick=()=>{ S.outs=S.outs.filter(x=>x!==r); save(); render(); }; }
 function outInsightHTML(){ const days=[]; for(let i=13;i>=0;i--){ const d=addDays(today(),-i); days.push([d,outMinOn(d)]); }
   const out=days.filter(x=>x[1]>=5); if(out.length<3) return '';
@@ -989,7 +997,12 @@ function vVandaag(){
     ${rn.some(r=>r.out)?`<p class="muted">Je bent nu buiten de deur. Even zitten en rustig ademen telt ook. Deze zijn voor straks thuis.</p>`:rn.some(r=>!r.ok)?`<p class="muted">Grijs lukt meestal beter als Avery niet thuis is.</p>`:''}<p class="muted">Tik aan wat je doet. Rust telt als gedaan.</p></div>`;
   const done=doneToday(d);
   h+=`<div class="card" id="doneCard"><div class="kv"><h3>Vandaag al gedaan</h3><span class="muted">${doneByBlock(d).length||''}</span></div>${doneCardHTML(d)}</div>`;
-  { const real=es.filter(e=>!e.light); if(real.length) h+=`<div class="card"><h3>Je check-ins van vandaag</h3>${blocksSorted().map(b=>{ const xs=real.filter(e=>e.blockId===b.id); if(!xs.length) return '';
+  { const real=es.filter(e=>!e.light); const nowM=mins(nowT());
+    // Een blok is gemist als zijn herinnering al 30 minuten voorbij is en er niks voor ingevuld is.
+    const missed=b=>d===today()&&mins(b.time)+30<=nowM&&!es.some(e=>e.blockId===b.id);
+    if(real.length||blocksSorted().some(missed)) h+=`<div class="card"><h3>Je check-ins van vandaag</h3>${blocksSorted().map(b=>{ const xs=real.filter(e=>e.blockId===b.id);
+      if(!xs.length&&missed(b)) return `<div class="dblk"><div class="kv"><span class="dl">${esc(b.label)}</span><span class="muted">${windowOf(b)}</span></div><ul class="list"><li style="flex-direction:row;align-items:center;justify-content:space-between"><span class="muted"><i style="display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:8px;vertical-align:middle;border:2px dashed var(--line)"></i>gemist</span><button class="btn small" data-fill="${b.id}">Invullen</button></li></ul></div>`;
+      if(!xs.length) return '';
     return `<div class="dblk"><div class="kv"><span class="dl">${esc(b.label)}</span><span class="muted">${windowOf(b)}</span></div><ul class="list">${xs.map(e=>{const p=pos(e);return `<li style="flex-direction:row;align-items:center;justify-content:space-between"><span><i class="${p?ZC[p.zone]:''}" style="display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:8px;vertical-align:middle"></i>${e.time} <span class="tag">${sinceLabel(e.date,sinceTs(e.date,e.time))}</span></span><button class="btn ghost small" data-edit="${e.id}">Aanpassen</button></li>`;}).join('')}</ul></div>`; }).join('')}</div>`; }
   h+=outCardHTML();
   h+=`<div class="quick"><button id="qEvent"><b>Er gebeurde iets</b><span class="muted">een omslag vastleggen</span></button><button id="qDid"><b>I did a thing!</b><span class="muted">ook rust telt</span></button></div>`;
@@ -1000,6 +1013,7 @@ function vVandaag(){
   const hf=document.getElementById('hulpFix'); if(hf) hf.onclick=()=>{toast('Even kijken…'); checkHulp(true);};
   bindDone(document.getElementById('doneCard'),d,render); bindOut(); bindStep(); setTimeout(askOutNow,400);
   document.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>{const e=S.entries.find(x=>x.id===b.dataset.edit); if(e) openCheckin(null,e);});
+  document.querySelectorAll('[data-fill]').forEach(b=>b.onclick=()=>{ const bl=S.blocks.find(x=>x.id===b.dataset.fill); if(bl) openCheckin(null,null,{date:today(),time:bl.time,block:bl.id}); });
   document.getElementById('qEvent').onclick=openEvent; document.getElementById('qDid').onclick=()=>openDid();
   const a=document.getElementById('askBtn'); if(a) a.onclick=openAsk; bindRateCard(); const wb=document.getElementById('wkBtn'); if(wb) wb.onclick=openWeek;
   document.querySelectorAll('#restChips .chip').forEach(c=>c.onclick=()=>{const n=c.dataset.n; ensureAct(n).rest=true;
@@ -1052,8 +1066,9 @@ function questionsFor(time){ const eve=isEveAt(time); return S.questions.filter(
 const qVal=(q,i)=>Array.isArray(q.vals)&&q.vals.length===q.opts.length?q.vals[i]:(q.opts.length>1?i/(q.opts.length-1):1);
 const qLabel=(q,v)=>{ if(v==null) return ''; let b=0,bd=9; q.opts.forEach((o,i)=>{const d=Math.abs(qVal(q,i)-v); if(d<bd){bd=d;b=i;}}); return q.opts[b]; };
 function qHTML(q,val){return `<div class="q"><span class="l">${esc(q.label)}${q.optional?' <span class="tag">(mag je overslaan)</span>':''}</span><div class="opts" data-q="${q.id}">${q.opts.map((o,i)=>{const x=qVal(q,i);return `<button class="opt ${val!=null&&Math.abs(val-x)<.01?'on':''}" data-x="${x}">${esc(o)}</button>`;}).join('')}</div></div>`;}
-function openCheckin(_,edit){
+function openCheckin(_,edit,pre){
   const st={date:edit?edit.date:today(),time:edit?edit.time:nowT(),ans:edit?{...edit.ans}:{},on:new Set(edit?edit.acts:[]),love:new Set(edit?edit.love:[])};
+  if(pre&&!edit){ st.date=pre.date; st.time=pre.time; st.whenSet=true; st.block=pre.block; st.blockSet=true; }
   st.words=new Set(edit?(edit.words||[]):[]); st.wAll=false;
   if(edit){ st.feel={...(edit.actFeel||{})}; st.auto=0; st.edit=edit; st.outMin=edit.out||0; }
   function collect(){ // alles sinds je vorige check-in
@@ -1130,7 +1145,7 @@ function openCheckin(_,edit){
     el.querySelector('#cDay').onchange=ev=>{ const v=ev.target.value; if(/^\d{4}-\d\d-\d\d$/.test(v)&&v<=today()&&v!==st.date) setWhen(v,st.time); };
     el.querySelector('#cClock').onchange=ev=>{ const v=(ev.target.value||'').slice(0,5); if(/^\d\d:\d\d$/.test(v)&&v!==st.time) setWhen(st.date,v); };
     function drawMiss(){
-    st.miss=st.edit?[]:missedBlocks(st.date,st.time,st.since); st.missAns={};
+    st.miss=[]; st.missAns={}; // gemiste blokken vul je in via "Je check-ins van vandaag" → Invullen
     el.querySelector('#cMiss').innerHTML=st.miss.length?`<div class="card"><h3>Even terug</h3>${st.miss.map(b=>`<div class="q"><span class="l">En je ${esc(b.label.toLowerCase())} (${windowOf(b)})? Die heb ik gemist. <span class="tag">(mag je overslaan)</span></span><div class="opts" data-m="${b.id}">${MO.map((o,i)=>`<button class="opt" data-x="${i/3}">${o}</button>`).join('')}</div></div>`).join('')}</div>`:'';
     el.querySelectorAll('#cMiss .opts').forEach(g=>g.onclick=e=>{const o=e.target.closest('.opt');if(!o)return;const id=g.dataset.m,x=+o.dataset.x;
       if(st.missAns[id]===x){delete st.missAns[id];o.classList.remove('on');}else{st.missAns[id]=x;g.querySelectorAll('.opt').forEach(y=>y.classList.toggle('on',y===o));}});
