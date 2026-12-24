@@ -100,7 +100,7 @@ details>summary::-webkit-details-marker{display:none}
 <input type="file" id="fileJson" accept=".json,application/json" hidden>
 <script>
 "use strict";
-const VERSION='2026-12-22a';
+const VERSION='2026-12-23a';
 /* ================= Opslag ================= */
 const KEY='lately-v3';
 const DEF={
@@ -328,7 +328,7 @@ function wxStore(j){ const d=j&&j.daily; if(!d||!d.time) return 0; S.wx=S.wx||{}
 const WXQ='daily=temperature_2m_max,temperature_2m_min,precipitation_sum,sunshine_duration,daylight_duration,wind_speed_10m_max&timezone=Europe%2FAmsterdam';
 async function fetchWx(){ try{
     if(Date.now()-(S.wxAt||0)<3*3600e3) return;
-    const r=await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${WX_LAT}&longitude=${WX_LON}&${WXQ}&past_days=7&forecast_days=3`); if(r.ok) wxStore(await r.json());
+    const r=await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${WX_LAT}&longitude=${WX_LON}&${WXQ}&past_days=7&forecast_days=8`); if(r.ok) wxStore(await r.json());
     const first=S.entries.map(e=>e.date).sort()[0]; const end=addDays(today(),-6);
     if(first&&!S.wxHist&&first<end){ const h=await fetch(`https://archive-api.open-meteo.com/v1/archive?latitude=${WX_LAT}&longitude=${WX_LON}&start_date=${first}&end_date=${end}&${WXQ}`); if(h.ok&&wxStore(await h.json())) S.wxHist=true; }
     S.wxAt=Date.now(); C=null; save(true);
@@ -743,6 +743,40 @@ function restPool(){ const c=cache(); if(c.rp) return c.rp; const from=addDays(t
   return c.rp=names.slice(0,8).map(n=>own.get(n)||{n,kid:true}); }
 function restNow(date,time){ const pool=restPool(); if(meOut(date,time)) return pool.map(r=>({...r,ok:false,out:true})); const away=kidAway(date,time); return pool.map(r=>({...r,ok:away||r.kid})); }
 
+/* ================= Voorspellingen ================= */
+const scE=e=>{ const a=e.ans||{}; const xs=[a.energie,a.stemming].filter(x=>x!=null); return xs.length?avg(xs):null; };
+const scFirst=e=>{ const a=e.ans||{}; const xs=[a.energie,a.stemming,a.thee].filter(x=>x!=null); return xs.length?avg(xs):null; };
+// A. Zo begon je dag: hoe gingen dagen die net zo begonnen?
+function morningOutlook(){ const d=today(); const es=entriesOn(d).filter(e=>!e.light&&scFirst(e)!=null); if(!es.length||es.length>2||sickDay(d)) return null;
+  const now=scFirst(es[0]); const dd=dayData(); const sim=[];
+  dd.days.forEach(x=>{ if(x.sick||x.date===d||x.date<addDays(d,-90)) return; const f=entriesOn(x.date).filter(e=>!e.light&&e.source!=='daylio'&&scFirst(e)!=null); if(f.length<3) return; if(Math.abs(scFirst(f[0])-now)<=.2) sim.push(x); });
+  if(sim.length<5) return null; const hv=sim.filter(x=>x.heavy).length, lt=sim.filter(x=>!x.heavy).length;
+  if(hv/sim.length>=.6) return {kind:'zwaar',k:hv,n:sim.length};
+  if(hv/sim.length<=.3) return {kind:'ruimte',k:lt,n:sim.length}; return null; }
+function morningHTML(){ const o=morningOutlook(); if(!o) return '';
+  const t=o.kind==='zwaar'?`Dagen die zo beginnen, worden bij jou vaak zwaar (${o.k} van de ${o.n} keer). Je hoeft vandaag niks extra's.`:`Dagen die zo beginnen, hebben bij jou vaak wat ruimte (${o.k} van de ${o.n} keer).`;
+  return `<div class="card"><h3>Zo begon je dag</h3><p class="muted">${t}</p></div>`; }
+// B. Je avondgevoel over morgen: hoe vaak klopte het?
+function morgenTrust(){ const c=cache(); if(c.mt!==undefined) return c.mt; const dd=dayData(); let k=0,n=0;
+  S.entries.filter(e=>e.source!=='daylio'&&e.ans&&e.ans.morgen!=null).forEach(e=>{ const nx=dd.idx.get(addDays(e.date,1)); if(!nx||nx.sick) return; n++; const m=e.ans.morgen; if((m<.34&&nx.heavy)||(m>.66&&!nx.heavy)||(m>=.34&&m<=.66&&!nx.heavy)) k++; });
+  return c.mt=n>=6?{k,n,ok:k/n>=.6}:null; }
+function morgenTonight(){ const e=entriesOn(today()).filter(x=>x.ans&&x.ans.morgen!=null).slice(-1)[0]; return e?e.ans.morgen:null; }
+// C. Je zwaarste blok (gemiddeld het laagst)
+function heaviestBlock(){ const c=cache(); if(c.hb!==undefined) return c.hb; const from=addDays(today(),-60), m={};
+  S.entries.filter(e=>e.source!=='daylio'&&!e.light&&e.date>=from&&!sickDay(e.date)&&scE(e)!=null).forEach(e=>{ (m[e.blockId]=m[e.blockId]||[]).push(scE(e)); });
+  const L=Object.entries(m).filter(([,v])=>v.length>=8).map(([id,v])=>({id,a:avg(v)})).sort((a,b)=>a.a-b.a);
+  return c.hb=L.length>=3&&L[1].a-L[0].a>=.04?{...L[0],b:S.blocks.find(b=>b.id===L[0].id)}:null; }
+function beforeHeavyBlock(t){ const h=heaviestBlock(); if(!h||!h.b) return false; const bs=blocksSorted(); const i=bs.findIndex(b=>b.id===h.id); if(i<1) return false; const start=mins(bs[i-1].time); const n=mins(t); return n>=start-120&&n<start; }
+// E. Om in de gaten te houden: na dit ding was je volgende check-in vaak lager
+function watchList(){ const c=cache(); if(c.wl) return c.wl; const from=addDays(today(),-60), by={};
+  S.entries.filter(e=>e.source!=='daylio'&&!e.light&&e.date>=from&&!sickDay(e.date)&&scE(e)!=null).forEach(e=>(by[e.date]=by[e.date]||[]).push(e));
+  const L={}; Object.values(by).forEach(es=>{ es.sort((a,b)=>a.time.localeCompare(b.time)); for(let i=0;i<es.length-1;i++){ const dl=scE(es[i+1])-scE(es[i]); new Set(es[i].acts||[]).forEach(n=>{ const x=L[n]=L[n]||{n,k:0,down:0,sum:0}; x.k++; x.sum+=dl; if(dl<0) x.down++; }); } });
+  const as=actStats(), dd=dayData();
+  return c.wl=Object.values(L).filter(x=>x.k>=8&&['hobby','beweging'].includes(grpOf(x.n))&&!isRest(x.n)).map(x=>{ const st=as[x.n.toLowerCase()]; return {...x,m:x.sum/x.k,nextWorse:st&&st.pd>=5?st.pn-dd.baseN:0}; })
+    .filter(x=>x.m<=-.06&&x.down/x.k>=.5&&!liftList().some(y=>y.n===x.n)).sort((a,b)=>a.m-b.m); }
+function watchHTML(){ const L=watchList().slice(0,4); if(!L.length) return '';
+  return `<div class="card"><h3>Om in de gaten te houden</h3><p class="muted">Na deze dingen was je volgende check-in vaak wat lager. Dat kan toeval zijn, of het kost meer dan het voelt. Geen regel, alleen iets om op te letten.</p><ul class="list">${L.map(x=>`<li><div class="kv"><span>${esc(x.n)}</span><span class="muted">${x.down} van ${x.k} keer lager</span></div>${x.nextWorse>=.1?'<span class="muted">Ook de dag erna was vaker zwaar.</span>':''}</li>`).join('')}</ul></div>`; }
+
 /* ================= Wat jou omhoog helpt ================= */
 // Per ding: hoe je volgende check-in was vergeleken met de vorige (energie + stemming), als je het daartussen deed.
 function liftList(){ const c=cache(); if(c.lift) return c.lift; const from=addDays(today(),-60);
@@ -764,7 +798,7 @@ const doable=n=>['rust','herstel','hobby','beweging','huis'].includes(grpOf(n))|
 function smallStep(){ const d=today(), t=nowT(); if(curOut()||mins(t)>=mins(lastBlock().time)-30||mins(t)<mins(blocksSorted()[0].time)) return null;
   if(S.stepSkip&&S.stepSkip>Date.now()) return null;
   const last=entriesOn(d).filter(e=>!e.light).slice(-1)[0]; if(!last) return null; const p=pos(last); if(!p) return null;
-  const a=last.ans||{}; const low=p.zone==='rl'||p.zone==='rr'||(a.energie!=null&&a.energie<=.34)||a.thee===0;
+  const a=last.ans||{}; const spare=beforeHeavyBlock(t); const low=spare||p.zone==='rl'||p.zone==='rr'||(a.energie!=null&&a.energie<=.34)||a.thee===0;
   const lift=liftList(); const hint=n=>{ const x=lift.find(y=>y.n===n); return x?x:null; };
   const restOk=restNow(d,t).filter(r=>r.ok).map(r=>r.n);
   const seed=hsh(d+t.slice(0,2));
@@ -773,7 +807,8 @@ function smallStep(){ const d=today(), t=nowT(); if(curOut()||mins(t)>=mins(last
     const opts=pool.map((n,i)=>[n,m(n)+((seed+i)%5)*.01]).sort((a,b)=>b[1]-a[1]).map(x=>x[0]).slice(0,3); if(!opts.length) return null;
     const h=opts.map(hint).find(Boolean);
     const lines=[`Even iets kleins voor jezelf? ${cap(joinNice(opts))}.`,`Wat zou nu een beetje zachter zijn? ${cap(joinNice(opts))}.`,`Geen klusjes nu. Wel misschien ${joinNice(opts)}.`];
-    return {low:true,opts,txt:lines[seed%lines.length]+(h?` Na ${h.n} ging je volgende check-in vaak iets omhoog.`:'')}; }
+    const hb=heaviestBlock(); const spareT=spare&&hb?` De ${hb.b.label.toLowerCase()} is meestal je zwaarste stuk, dus spaar nu wat.`:'';
+    return {low:true,opts,txt:lines[seed%lines.length]+spareT+(h&&!spareT?` Na ${h.n} ging je volgende check-in vaak iets omhoog.`:'')}; }
   const sm=hrSmall().slice(0,5); const task=sm.length?sm[seed%sm.length]:null; const acts=lift.filter(x=>['beweging','hobby'].includes(grpOf(x.n))&&x.n!=='Rise').map(x=>x.n).slice(0,3); const act=acts.length?acts[seed%acts.length]:null;
   const opts=[task&&task.name,act].filter(Boolean); if(!opts.length) return null;
   let txt=task?[`Zin in een kleintje? ${task.name} kost ${task.durationMinutes} minuten, en dan heb je toch weer iets gedaan.`,`Er is wat ruimte. ${task.name} is maar ${task.durationMinutes} minuten.`,`Een klein klusje dat nu past: ${task.name} (${task.durationMinutes} min).`][seed%3]:'';
@@ -991,6 +1026,7 @@ function vVandaag(){
   { const hs=hulpState(); if(hs&&!hs.ok) h+=`<div class="card" style="border-color:${hs.fixed?'var(--zg)':'var(--zo)'}"><h3>${hs.fixed?'Herinneringen hersteld':'Herinneringen staan stil'}</h3><p class="muted">${esc(hs.txt)}</p>${hs.fixed?'':'<button class="btn ghost small" id="hulpFix">Opnieuw proberen</button>'}</div>`; }
   { try{ h+=weekAheadHTML(true); }catch(e){} }
   h+=planCardHTML();
+  try{ h+=morningHTML(); }catch(e){}
   try{ h+=smallStepHTML(); }catch(e){}
   if(mins(nowT())>=mins(blocksSorted().slice(-2)[0].time)-30&&es.some(e=>!e.light)){ try{ h+=dayExplainHTML(d)+forecastHTML(d); }catch(e){} }
   h+=`<div class="card"><h3>Rustmoment</h3><div class="chips" id="restChips">${rn.map(r=>`<button class="chip ${r.ok?'':'dim'}" data-n="${esc(r.n)}">${esc(r.n)}</button>`).join('')}</div>
@@ -1319,7 +1355,7 @@ function bindLine(){
 const DAGN=['zondag','maandag','dinsdag','woensdag','donderdag','vrijdag','zaterdag'];
 function actStats(){ // per activiteit: hoe vaak die dag zwaar, en de dag erna
   const c=cache(); if(c.as) return c.as; const dd=dayData(); const m={};
-  for(const d of dd.days){ const nx=dd.idx.get(addDays(d.date,1)); for(const n of d.acts){ const x=m[n.toLowerCase()]=m[n.toLowerCase()]||{n,days:0,heavy:0,pd:0,next:0}; x.days++; if(d.heavy)x.heavy++; if(nx){x.pd++; if(nx.heavy)x.next++;} } }
+  for(const d of dd.days){ if(d.sick) continue; let nx=dd.idx.get(addDays(d.date,1)); if(nx&&nx.sick) nx=null; for(const n of d.acts){ const x=m[n.toLowerCase()]=m[n.toLowerCase()]||{n,days:0,heavy:0,pd:0,next:0}; x.days++; if(d.heavy)x.heavy++; if(nx){x.pd++; if(nx.heavy)x.next++;} } }
   for(const x of Object.values(m)){ x.p=x.heavy/x.days; x.pn=x.pd?x.next/x.pd:0; }
   return c.as=m;
 }
@@ -1328,23 +1364,45 @@ const fullCount=d=>[...d.acts].filter(n=>!isCtx(n)&&!isRest(n)&&grpOf(n)!=='slaa
 function weekAhead(){
   const dd=dayData(), st=actStats(); if(dd.days.length<20) return [];
   const fulls=dd.days.map(fullCount).sort((a,b)=>a-b); const busy=fulls[Math.floor(fulls.length*.67)]||4;
-  const out=[];
-  for(let i=0;i<7;i++){ const d=addDays(today(),i); const pl=dayPlan(d); if(!pl.length) continue;
+  const out=[]; const as=st;
+  // Wat elke dag terugkomt (zoals school) telt niet mee als "druk".
+  const freq={}; for(let i=0;i<7;i++) new Set(dayPlan(addDays(today(),i)).map(p=>p.title)).forEach(t=>freq[t]=(freq[t]||0)+1);
+  const nextOf=n=>{ const x=as[n]; return x&&x.pd>=5?x.pn-dd.baseN:0; }, sameOf=n=>{ const x=as[n]; return x&&x.days>=5?x.p-dd.base:0; };
+  const SOC=/verjaar|jarig|feest|visite|bezoek|familie|schoonouder|oma|opa|theater|kerst|diner|etentje|borrel|logeer|uitje|vrienden|feestdag|oud ?en ?nieuw|tante|oom|neef|nicht/i;
+  // Mensen/maskeren → de dag erna: alleen uit je recente Lately-dagen (die zeggen het meest over nu).
+  const socNext=(()=>{ const from=addDays(today(),-75), ds=dd.days.filter(x=>!x.sick&&x.date>=from), nx=x=>{ const y=dd.idx.get(addDays(x.date,1)); return y&&!y.sick?y:null; };
+    const SN=['high masking','bekende mensen','onbekende mensen','druk','familie']; const w=ds.filter(x=>nx(x)&&SN.some(n=>x.acts.has(n))), wo=ds.filter(x=>nx(x)&&!SN.some(n=>x.acts.has(n)));
+    if(w.length<6||wo.length<6) return 0; const r=a=>a.filter(x=>nx(x).heavy).length/a.length; return r(w)-r(wo); })();
+  const wxBad=n=>sameOf(n)>=.1; const WD=[0,6].map(w=>{ const xs=dd.days.filter(x=>!x.sick&&new Date(x.date+'T12:00').getDay()===w); return xs.length>=6?xs.filter(x=>x.heavy).length/xs.length-dd.base:0; });
+  const mt=morgenTrust(), mg=morgenTonight();
+  for(let i=0;i<7;i++){ const d=addDays(today(),i); const pl=dayPlan(d);
     const find=t=>{ t=(t||'').toLowerCase(); if(st[t]) return st[t]; let best=null; for(const k in st){ if(k.length>=4&&(t.includes(k)||k.includes(t))&&st[k].days>=4&&(!best||st[k].days>best.days)) best=st[k]; } return best; };
     const risky=pl.map(p=>({p,s:find(p.title)})).filter(x=>x.s&&x.s.days>=4);
     const heavyNow=risky.filter(x=>x.s.p-dd.base>=.12).map(x=>x.p.title), heavyNext=risky.filter(x=>x.s.pn-dd.baseN>=.12).map(x=>x.p.title);
-    const many=pl.length>=3;
-    if(heavyNow.length||heavyNext.length||many) out.push({d,pl,heavyNow:[...new Set(heavyNow)],heavyNext:[...new Set(heavyNext)],many});
+    const extra=pl.filter(p=>(freq[p.title]||0)<4); const many=extra.length>=Math.max(3,busy-1);
+    const social=socNext>=.1?[...new Set(pl.filter(p=>SOC.test(p.title)&&!/bestel|kopen|regel|bellen|mailen|betalen|aanmeld|inschrijv/i.test(p.title)).map(p=>p.title.trim()))].filter(t=>!heavyNext.includes(t)):[];
+    const sfx=new Set(steadyFactors()); { const c={}; for(let j=1;j<=14;j++){ const w=(S.wx||{})[addDays(today(),-j)]; if(w) wxActs(addDays(today(),-j)).forEach(n=>c[n]=(c[n]||0)+1); } Object.keys(c).forEach(n=>{ if(c[n]>=10) sfx.add(n); }); }
+    const wx=(S.wx&&S.wx[d]&&i>0?wxActs(d):[]).filter(n=>wxBad(n)&&!sfx.has(n));
+    const wd=new Date(d+'T12:00').getDay(); const wknd=(wd===6&&WD[1]>=.15)||(wd===0&&WD[0]>=.15);
+    const gut=i===1&&mg!=null&&mt&&mt.ok?{m:mg,k:mt.k,n:mt.n}:null;
+    if(heavyNow.length||heavyNext.length||many||social.length||wx.length||wknd||gut) out.push({d,pl,heavyNow:[...new Set(heavyNow)],heavyNext:[...new Set(heavyNext)],many,extra,social,wx,wknd,gut});
   }
   return out;
 }
 function weekAheadHTML(compact){
   const wa=weekAhead(); if(!wa.length) return compact?'':`<div class="card"><h3>Je week vooruit</h3><p class="muted">Ik zie de komende 7 dagen niks wat bij jou vaak zwaar is. Fijn.</p></div>`;
   const dn=d=>d===today()?'Vandaag':d===addDays(today(),1)?'Morgen':cap(DAGN[new Date(d+'T12:00').getDay()])+' '+fmtD(d);
-  const line=x=>{ const bits=[]; if(x.heavyNow.length) bits.push(`${joinNice(x.heavyNow,'en')} ${x.heavyNow.length===1?'maakt':'maken'} een dag bij jou vaak zwaar`);
-    if(x.heavyNext.length) bits.push(`na ${joinNice(x.heavyNext,'en')} is de dag erna vaak zwaarder`); if(x.many&&!bits.length) bits.push(`er staan ${x.pl.length} dingen gepland`);
-    const tip=x.heavyNext.length?` Houd ${x.d===today()?'morgen':DAGN[new Date(addDays(x.d,1)+'T12:00').getDay()]} wat leeg.`:x.heavyNow.length||x.many?' Plan er rust omheen.':'';
-    return `<li><div class="kv"><b>${dn(x.d)}</b><span class="muted">${x.pl.length} gepland</span></div><span class="muted">${esc(cap(bits.join('; ')))}.${tip}</span></li>`; };
+  let socSeen=false; const socDays=new Set(wa.filter(x=>x.social.length||x.heavyNext.length).map(x=>x.d));
+  const line=x=>{ const bits=[]; const nextDay=x.d===today()?'morgen':DAGN[new Date(addDays(x.d,1)+'T12:00').getDay()];
+    if(x.gut) bits.push(`je dacht vanavond: ${x.gut.m<.34?'weinig':x.gut.m>.66?'veel':'gewone'} ruimte. Je gevoel hierover klopt ${x.gut.k/x.gut.n>=.75?'meestal':'vaak'} (${x.gut.k} van de ${x.gut.n} keer)`);
+    if(x.heavyNow.length) bits.push(`${joinNice(x.heavyNow,'en')} ${x.heavyNow.length===1?'maakt':'maken'} een dag bij jou vaak zwaar`);
+    if(x.heavyNext.length) bits.push(`na ${joinNice(x.heavyNext,'en')} is de dag erna vaak zwaarder`);
+    if(x.social.length){ bits.push(socSeen?`${joinNice(x.social,'en')}: weer een dag met mensen`:`${joinNice(x.social,'en')}: na dagen met mensen is de dag erna bij jou vaak zwaarder`); socSeen=true; }
+    if(x.wx.length) bits.push(`${joinNice(x.wx.map(factLabel),'en')} verwacht; zulke dagen zijn bij jou vaker zwaar`);
+    if(x.wknd) bits.push('weekenddagen zijn bij jou vaak zwaarder dan doordeweeks');
+    if(x.many&&!x.heavyNow.length&&!x.heavyNext.length) bits.push(`voller dan je meestal hebt: ${joinNice(x.extra.map(p=>p.title),'en')}`);
+    const tip=x.heavyNext.length||x.social.length?(socDays.has(addDays(x.d,1))?(socDays.has(addDays(x.d,-1))?'':' Daarna komt er nog meer, dus houd het eromheen zo leeg als het kan.'):` Houd ${nextDay} wat leeg.`):x.heavyNow.length||x.many?' Plan er rust omheen.':'';
+    return `<li><div class="kv"><b>${dn(x.d)}</b><span class="muted">${x.pl.length?x.pl.length+' gepland':''}</span></div><span class="muted">${esc(cap(bits.join('. ')))}.${tip}</span></li>`; };
   const xs=compact?wa.slice(0,3):wa;
   return `<div class="card"><h3>Je week vooruit</h3>${compact?'':'<p class="muted">Uit je agenda en weekritme, vergeleken met wat bij jou vaak zwaar is.</p>'}<ul class="list">${xs.map(line).join('')}</ul></div>`;
 }
@@ -1416,7 +1474,7 @@ function vInzichten(){
     h+=friendHTML(a>b+3?`Op dagen dat je overdag even rustte, liep je avond in ${a}% van de keren nog goed. Zonder rust was dat ${b}%. Rust is geen verloren tijd. Het is tijd die je terugkrijgt.`:
       `Rust overdag en een goede avond hangen bij jou nog niet duidelijk samen (${a}% tegen ${b}%). Ik blijf kijken. Tik rust ook gewoon aan, dan zie ik het beter.`);
   }
-  h+=trendsHTML(); h+=liftHTML(); h+=outInsightHTML(); try{ h+=insightsExtraHTML(); }catch(e){}
+  h+=trendsHTML(); h+=liftHTML(); try{ h+=watchHTML(); }catch(e){} h+=outInsightHTML(); try{ h+=insightsExtraHTML(); }catch(e){}
   // rust en herstel pak je óp zware momenten; die kosten je niks, ze volgen erop
   const cost=an.acts.filter(a=>a.eff<-3&&!isResponse(a.n)).sort((a,b)=>a.eff-b.eff).slice(0,8), gain=an.acts.filter(a=>a.eff>3).sort((a,b)=>b.eff-a.eff).slice(0,8);
   h+=`<div class="card"><h3>Kost je meestal energie</h3><p class="muted">Het blok daarna ben je zwaarder dan normaal op dat tijdstip.</p><div class="chips">${cost.map(a=>`<span class="chip">${esc(a.n)}</span>`).join('')||'<span class="muted">Nog niets duidelijks.</span>'}</div>
@@ -1566,8 +1624,11 @@ function ensureHrAct(x){const a=ensureAct(x.n); if(x.sterk){ if(!a.g) a.g='beweg
 function hrAway(){const a=hrRead('huisritme-away')||(S.hrCache&&S.hrCache.awayPeriods)||[]; return Array.isArray(a)?a.filter(x=>x&&x.from&&x.to):[];}
 function hrRhythm(){const r=hrRead('huisritme-dayrhythm'); if(r&&r.wake) return r; const c=S.hrCache; return c&&c.wakeTime?{wake:c.wakeTime,bed:c.bedTime}:null;}
 const VAK_RE=/vakantie|studiedag|vrije dag|geen school|school vrij|margedag/i;
+// Schoolvakanties regio Midden (Rijksoverheid). Voorjaars- en herfstvakantie zijn adviesdata: je school kan afwijken.
+const SCHOOLVAK=[['2026-07-18','2026-08-30'],['2026-10-17','2026-10-25'],['2026-12-19','2027-01-03'],['2027-02-20','2027-02-28'],['2027-04-24','2027-05-02'],['2027-07-17','2027-08-29']];
 function noSchoolOn(date){
   if(S.noSchool[date]) return true;
+  if(SCHOOLVAK.some(([a,b])=>a<=date&&date<=b)) return true;
   if(hrAway().some(p=>p.from<=date&&date<=p.to)) return true;
   return (S.cal.events||[]).some(e=>e.allDay&&VAK_RE.test(e.title)&&dstr(new Date(e.start))<=date&&date<dstr(new Date(e.end)));
 }
