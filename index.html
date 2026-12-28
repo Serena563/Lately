@@ -100,7 +100,7 @@ details>summary::-webkit-details-marker{display:none}
 <input type="file" id="fileJson" accept=".json,application/json" hidden>
 <script>
 "use strict";
-const VERSION='2026-12-23a';
+const VERSION='2026-12-27a';
 /* ================= Opslag ================= */
 const KEY='lately-v3';
 const DEF={
@@ -183,7 +183,7 @@ function nextReminder(){ const n=mins(nowT()); const b=blocksSorted().find(x=>mi
 function targetOf(date,time){ const bs=blocksSorted(); const t=mins(time); const b=bs.find(x=>t<mins(x.time)); return b?{date,b}:{date:addDays(date,1),b:bs[0]}; }
 
 // Iets wat je achteraf logt, komt bij de eerste check-in ná dat moment (als die er al is). Anders bij je volgende check-in.
-function attachDeed(ev){ const k=ev.ts.slice(0,16), lim=addDays(ev.date,1)+'T'+ev.ts.slice(11,16);
+function attachDeed(ev){ const k=ev.ts.slice(0,16), lim=ev.date+'T23:59'; // nooit naar de volgende dag
   const en=S.entries.filter(e=>keyOf(e)>=k&&keyOf(e)<=lim).sort((a,b)=>keyOf(a).localeCompare(keyOf(b)))[0]; if(!en) return null;
   ev.acts.forEach(n=>{ if(!en.acts.includes(n)) en.acts.push(n); }); (ev.love||[]).forEach(n=>{ en.love=en.love||[]; if(!en.love.includes(n)) en.love.push(n); });
   if(ev.actFeel){ en.actFeel={...(en.actFeel||{}),...ev.actFeel}; } ev.attached=en.id; return en; }
@@ -495,6 +495,15 @@ function migrateGroups(){
 function unusedActs(){ const used=new Set(); S.entries.filter(e=>e.source!=='daylio').forEach(e=>(e.acts||[]).forEach(n=>used.add(n))); S.events.forEach(ev=>(ev.acts||[]).forEach(n=>used.add(n)));
   const inDaylio=new Set(); S.entries.filter(e=>e.source==='daylio').forEach(e=>(e.acts||[]).forEach(n=>inDaylio.add(n)));
   return Object.keys(S.acts).filter(n=>inDaylio.has(n)&&!used.has(n)&&!S.acts[n].hidden&&!S.acts[n].weather&&!FACT.has(n)); }
+// Wat gisteren na je laatste check-in nog gebeurde (agenda, Huisritme, Rise, I did a thing), hoort bij die laatste check-in.
+function sweepYesterday(){ const y=addDays(today(),-1); if(S.swept===y) return; S.swept=y;
+  const last=S.entries.filter(e=>e.date===y&&!e.light).sort((a,b)=>a.time.localeCompare(b.time)).slice(-1)[0];
+  if(!last){ hrDoneOn(y).forEach(x=>S.hrSeen[x.key]=1); return; } // geen check-ins gisteren: telt voor de dag, in geen check-in
+  const add=(n,love)=>{ last.acts=last.acts||[]; if(!last.acts.includes(n)) last.acts.push(n); if(love&&!(last.love||[]).includes(n)) last.love=[...(last.love||[]),n]; };
+  calEventsOn(y).filter(e=>mins(e.e)>mins(last.time)&&!(S.calPlaced||{})[e.id]).forEach(e=>{ const n=aliasOf(e.title); const a=ensureAct(n); if(!a.g) a.g='agenda'; add(n,(S.ratings[e.id]||{}).v===1); S.calPlaced=S.calPlaced||{}; S.calPlaced[e.id]=1; });
+  hrDoneOn(y).filter(x=>!S.hrSeen[x.key]).forEach(x=>{ ensureHrAct(x); add(x.n,false); S.hrSeen[x.key]=1; });
+  S.events.filter(ev=>ev.kind==='deed'&&!ev.attached&&ev.date===y).forEach(ev=>{ (ev.acts||[]).forEach(n=>add(n,(ev.love||[]).includes(n))); ev.attached=last.id; });
+  C=null; }
 function migrateV9(){ if(S.v9) return; S.v9=true;
   const set=(id,opts,vals)=>{ const q=S.questions.find(x=>x.id===id); if(q){ q.opts=opts; q.vals=vals; } };
   const qe=S.questions.find(x=>x.id==='energie'); if(qe&&qe.opts.length===4) set('energie',['op','bijna op','laag','oké','goed'],[0,.17,1/3,2/3,1]);
@@ -948,7 +957,7 @@ function doneCardHTML(date){
     return `<div class="dblk"><div class="kv"><span class="dl">${esc(b.label)}</span><span class="muted">${windowOf(b)}</span></div>${body}</div>`; }).join('');
   const loose=items.map((it,i)=>[it,i]).filter(([it])=>!it.b);
   if(loose.length) h+=`<div class="dblk"><div class="kv"><span class="dl">Nog geen blok</span><span class="muted">uit Huisritme</span></div><div class="chips">${loose.map(([it,i])=>chip(it,i)).join('')}</div></div>`;
-  return h+`<p class="muted">Tik op iets om het naar een ander blok te zetten. Gestippeld komt bij je volgende check-in.</p>`;
+  return h+`<p class="muted">Tik op iets om het naar een ander blok te zetten. Gestippeld zit nog in geen check-in: vul het gemiste blok in, of tik het aan in je volgende check-in.</p>`;
 }
 function bindDone(root,date,re){
   const items=doneByBlock(date);
@@ -1110,14 +1119,26 @@ function openCheckin(_,edit,pre){
   function collect(){ // alles sinds je vorige check-in
     if(st.edit) return; const keepOn=[...st.on].filter(n=>!(st.autoSet||new Set()).has(n)), keepLove=[...st.love].filter(n=>keepOn.includes(n)), keepFeel=Object.fromEntries(Object.entries(st.feel||{}).filter(([n])=>keepOn.includes(n)));
     st.on=new Set(); st.love=new Set(); st.feel={};
-    const since=sinceTs(st.date,st.time), until=st.date+'T'+st.time; st.since=since;
-    S.events.filter(e=>e.kind==='deed'&&!e.attached&&e.ts.slice(0,16)<=until&&e.ts.slice(0,16)>addDays(st.date,-1)+'T'+st.time).forEach(e=>{e.acts.forEach(n=>st.on.add(n));(e.love||[]).forEach(n=>st.love.add(n)); Object.assign(st.feel,e.actFeel||{});});
-    // Weet Rise hoe laat je het deed, en was dat vóór je vorige check-in? Dan hoort het daar, niet nu.
+    // Alleen vandaag: wat gisteren na je laatste check-in gebeurde, hoort bij gisteren (zie sweepYesterday).
+    const since0=sinceTs(st.date,st.time), until=st.date+'T'+st.time; const since=since0<st.date+'T00:00'?st.date+'T00:00':since0; st.since=since0;
+    if(st.date===today()) sweepYesterday();
+    // Waar hoort iets met een tijd bij? Bij een eerdere check-in van vandaag, bij een eerder (gemist) blok, of bij nu.
     const prevOf=t=>S.entries.filter(e=>e.date===st.date&&e.time>=t&&e.time<st.time&&!e.light).sort((a,b)=>a.time.localeCompare(b.time))[0];
+    const curBlk=st.block||blockAt(st.time,st.date,st.edit&&st.edit.id).id;
+    const blkOfT=t=>(blocksSorted().find(b=>mins(t)<=mins(b.time))||lastBlock()).id;
+    const where=t=>{ if(!t) return 'now'; const pe=prevOf(t); if(pe) return {to:pe.id}; return blkOfT(t)===curBlk?'now':'earlier'; };
+    st.earlier=[];
+    st.deedSkip=new Set();
+    S.events.filter(e=>e.kind==='deed'&&!e.attached&&e.ts.slice(0,16)<=until&&e.ts.slice(0,16)>since).forEach(e=>{ const w=st.edit?'now':where(e.ts.slice(11,16));
+      if(w==='earlier'){ st.deedSkip.add(e.id); e.acts.forEach(n=>st.earlier.push({n,love:(e.love||[]).includes(n),deed:e.id})); return; }
+      e.acts.forEach(n=>st.on.add(n));(e.love||[]).forEach(n=>st.love.add(n)); Object.assign(st.feel,e.actFeel||{});});
     const hrAll=hrDoneOn(st.date).filter(x=>!S.hrSeen[x.key]);
-    st.hrEarly=hrAll.filter(x=>x.t&&prevOf(x.t)).map(x=>({...x,to:prevOf(x.t).id}));
-    st.hr=hrAll.filter(x=>!st.hrEarly.some(y=>y.key===x.key)); st.hr.forEach(x=>{ensureHrAct(x); st.on.add(x.n);});
-    [...calEventsOn(st.date).map(e=>({...e,d:st.date})),...calEventsOn(addDays(st.date,-1)).map(e=>({...e,d:addDays(st.date,-1)}))].filter(e=>inRange(e.d+'T'+e.e,since,until)).forEach(e=>{const n=aliasOf(e.title); const a=ensureAct(n); if(!a.g) a.g='agenda'; st.on.add(n); if((S.ratings[e.id]||{}).v===1) st.love.add(n);});
+    st.hrEarly=[]; st.hr=[];
+    hrAll.forEach(x=>{ const w=where(x.t); if(w&&w.to) st.hrEarly.push({...x,to:w.to}); else if(w==='earlier'){ ensureHrAct(x); st.earlier.push({n:x.n,hr:x}); } else { ensureHrAct(x); st.hr.push(x); st.on.add(x.n); } });
+    st.calEarly=[];
+    calEventsOn(st.date).filter(e=>inRange(st.date+'T'+e.e,since,until)).forEach(e=>{ const n=aliasOf(e.title); const a=ensureAct(n); if(!a.g) a.g='agenda';
+      const w=st.edit?'now':where(e.e); const love=(S.ratings[e.id]||{}).v===1;
+      if(w&&w.to) st.calEarly.push({n,love,id:e.id,to:w.to}); else if(w==='earlier') st.earlier.push({n,love,cal:e.id}); else { st.on.add(n); if(love) st.love.add(n); } });
     st.outMin=0; { const a=new Date(since).getTime(), b=new Date(until).getTime(); const m=outMinIn(a,b);
       if(m>=5){ st.outMin=Math.round(m); ensureAct('buiten de deur'); st.on.add('buiten de deur');
         outsIn(a,b).forEach(o=>{ (o.where||[]).forEach(n=>{ensureAct(n); st.on.add(n);}); if(o.v!=null) st.feel['buiten de deur']=o.v*0.6; }); } }
@@ -1131,6 +1152,7 @@ function openCheckin(_,edit,pre){
     <div id="cFriend"></div>
     <div class="card" id="cQs"></div>
     <div class="card"><h3>Hoe voel je je?</h3><p class="muted">Woorden die passen. Mag je overslaan.</p><div class="chips" id="cW"></div></div>
+    <div class="card" id="cEarlyC" style="display:none"><h3>Eerder vandaag</h3><p class="muted">Dit gebeurde in een eerder blok dat je niet invulde. Telt het voor nu nog mee? Tik het dan aan.</p><div class="chips" id="cEarly"></div></div>
     <div class="card"><h3 id="cActsT"></h3><p class="muted">Eén tik is gedaan, nog een tik is gedaan én leuk ♥. 🍃 is rust.<span id="cAuto"></span></p><div id="cActs"></div></div>
     <div class="card"><h3>Hoe was het eromheen?</h3><p class="muted" id="cCtxT">Mag je overslaan.</p><div id="cCtx"></div></div>
     <div id="cDone"></div>
@@ -1166,6 +1188,8 @@ function openCheckin(_,edit,pre){
       drawW();
       groupPicker(el.querySelector('#cActs'),st,blockAt(st.time,st.date).id); groupPicker(el.querySelector('#cCtx'),st,blockAt(st.time,st.date).id,{ctx:true});
       el.querySelector('#cCtxT').textContent=st.ctxPre?'Mag je overslaan. Ik heb ingevuld wat je de vorige keer koos, pas aan wat anders is.':'Mag je overslaan.';
+      { const ec=el.querySelector('#cEarlyC'), L=(st.earlier||[]); ec.style.display=L.length&&!st.edit?'':'none';
+        el.querySelector('#cEarly').innerHTML=L.map(x=>`<button class="chip ${st.on.has(x.n)?'on':''}" data-en="${esc(x.n)}">${esc(x.n)}</button>`).join(''); }
       el.querySelector('#cAuto').textContent=st.auto?` Ik heb al ${st.auto} ding${st.auto===1?'':'en'} ingevuld uit je agenda, Huisritme en I did a thing.`+(st.outMin?` Je was ${fmtDur(st.outMin)} buiten de deur.`:''):(st.outMin?` Je was ${fmtDur(st.outMin)} buiten de deur.`:'');
       const dbox=el.querySelector('#cDone'); const t=sinceLabel(st.date,since);
       el.querySelector('#cActsT').textContent='Wat deed je '+t+'?';
@@ -1179,6 +1203,8 @@ function openCheckin(_,edit,pre){
       if(date!==st.date&&!st.edit&&date<today()&&!st.whenSet) time=lb; // gisteren: standaard je avondmoment
       st.date=date; st.time=time; st.whenSet=true; if(!st.blockSet) st.block=null; collect(); drawMiss(); draw(); }
     el.querySelector('#cDay').onchange=ev=>{ const v=ev.target.value; if(/^\d{4}-\d\d-\d\d$/.test(v)&&v<=today()&&v!==st.date) setWhen(v,st.time); };
+    el.querySelector('#cEarly').onclick=ev=>{ const b=ev.target.closest('[data-en]'); if(!b) return; const x=(st.earlier||[]).find(y=>y.n===b.dataset.en); if(!x) return;
+      if(st.on.has(x.n)){ st.on.delete(x.n); st.love.delete(x.n); } else { st.on.add(x.n); if(x.love) st.love.add(x.n); } draw(); };
     el.querySelector('#cClock').onchange=ev=>{ const v=(ev.target.value||'').slice(0,5); if(/^\d\d:\d\d$/.test(v)&&v!==st.time) setWhen(st.date,v); };
     function drawMiss(){
     st.miss=[]; st.missAns={}; // gemiste blokken vul je in via "Je check-ins van vandaag" → Invullen
@@ -1194,9 +1220,11 @@ function openCheckin(_,edit,pre){
       const e={id:uid(),source:'lately',date:st.date,time,blockId:st.block||blockAt(time,st.date).id,blockManual:!!(st.blockSet||(st.edit&&st.edit.blockManual)),ans:{...st.ans},acts:[...st.on],love:[...st.love],actFeel:Object.fromEntries(Object.entries(st.feel||{}).filter(([n])=>st.on.has(n))),words:[...st.words],note:el.querySelector('#cN').value.trim()};
       if(st.outMin) e.out=st.outMin;
       e.acts.forEach(ensureAct); (st.hr||[]).forEach(x=>S.hrSeen[x.key]=1);
+      (st.calEarly||[]).forEach(x=>{ const pe=S.entries.find(y=>y.id===x.to); if(!pe) return; pe.acts=pe.acts||[]; if(!pe.acts.includes(x.n)) pe.acts.push(x.n); if(x.love&&!(pe.love||[]).includes(x.n)) pe.love=[...(pe.love||[]),x.n]; S.calPlaced=S.calPlaced||{}; S.calPlaced[x.id]=1; });
+      (st.earlier||[]).forEach(x=>{ if(!st.on.has(x.n)) return; if(x.hr) S.hrSeen[x.hr.key]=1; if(x.cal){ S.calPlaced=S.calPlaced||{}; S.calPlaced[x.cal]=1; } });
       (st.hrEarly||[]).forEach(x=>{ const pe=S.entries.find(y=>y.id===x.to); if(!pe) return; ensureHrAct(x); pe.acts=pe.acts||[]; if(!pe.acts.includes(x.n)) pe.acts.push(x.n); S.hrSeen[x.key]=1; });
       if(st.edit){ e.id=st.edit.id; /* blok blijft wat je koos of wat het was */ e.source=st.edit.source; if(!e.note) e.note=st.edit.note||''; const i=S.entries.findIndex(x=>x.id===st.edit.id); if(i>=0) S.entries[i]=e; else S.entries.push(e); save(); close(); toast('Aangepast'); render(); syncNudge(); return; }
-      const until=e.date+'T'+e.time; S.events.filter(x=>x.kind==='deed'&&!x.attached&&x.ts.slice(0,16)<=until).forEach(x=>x.attached=e.id);
+      const until=e.date+'T'+e.time; S.events.filter(x=>x.kind==='deed'&&!x.attached&&x.date===e.date&&x.ts.slice(0,16)<=until).forEach(x=>{ if((st.deedSkip||new Set()).has(x.id)&&!x.acts.some(n=>st.on.has(n))) return; x.attached=e.id; });
       for(const [bid,x] of Object.entries(st.missAns||{})){ const mb=S.blocks.find(b=>b.id===bid); if(mb) S.entries.push({id:uid(),source:'lately',light:true,date:e.date,time:mb.time,blockId:bid,ans:{stemming:x},acts:[],love:[],words:[],note:''}); }
       S.entries.push(e); save(); close(); after(e); pushLast(e).then(()=>syncNudge()); setTimeout(()=>deskSync(),800);
     };
@@ -1977,7 +2005,7 @@ function startLinks(){
 }
 
 /* ---------- Start ---------- */
-migrateGroups(); reassignBlocks(); cleanV6(); migrateV8(); migrateV9(); save();
+migrateGroups(); reassignBlocks(); cleanV6(); migrateV8(); migrateV9(); try{ sweepYesterday(); }catch(e){} save();
 render(); setInterval(applyTheme,60000);
 // Stuur je herinneringen bij elke keer openen naar de hulp, zodat die altijd weet wanneer hij je moet seinen.
 setTimeout(()=>{ if(linked()){ pushConfig(); checkHulp(); } deskSync(); },1500); document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible'){ if(linked()){ pushConfig(); checkHulp(); } deskSync(); } });
