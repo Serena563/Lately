@@ -106,7 +106,7 @@ details>summary::-webkit-details-marker{display:none}
 <input type="file" id="fileJson" accept=".json,application/json" hidden>
 <script>
 "use strict";
-const VERSION='2026-12-30c';
+const VERSION='2026-12-30e';
 /* ================= Opslag ================= */
 const KEY='lately-v3';
 const DEF={
@@ -777,6 +777,22 @@ const mvb=(a,b)=>{ const zoom=a<=55&&b<=55; const f=v=>Math.max(5,Math.min(95,zo
   return `<div class="mvb${zoom?' z':''}"><span class="s" style="left:${l}%;width:${w}%;background:${col}"></span><span class="r" style="left:${A}%"></span><span class="e" style="left:${B}%;background:${col}"></span></div>`; };
 function ibDays(){ const c=cache(); if(c.ibd) return c.ibd; const dd=dayData(), from=addDays(today(),-150);
   return c.ibd=dd.days.filter(x=>!x.sick&&x.date>=from&&x.date<today()&&entriesOn(x.date).filter(e=>!e.light&&e.source!=='daylio').length>=2&&dayX(x.date)!=null); }
+// Combinaties: doe je iets bijna altijd samen met iets anders, dan kijkt Lately naar de combinatie, en naar elk los.
+function checkPairs(){ const c=cache(); if(c.cp) return c.cp; const from=addDays(today(),-90), by={};
+  S.entries.filter(e=>e.source!=='daylio'&&!e.light&&e.date>=from&&!sickDay(e.date)&&scE(e)!=null).forEach(e=>(by[e.date]=by[e.date]||[]).push(e));
+  const P=[]; Object.values(by).forEach(es=>{ es.sort((a,b)=>a.time.localeCompare(b.time)); for(let i=0;i<es.length-1;i++) P.push({acts:new Set(es[i].acts||[]),d:scE(es[i+1])-scE(es[i])}); });
+  return c.cp=P; }
+function comboOf(n){ const c=cache(); c.cb=c.cb||{}; if(c.cb[n]!==undefined) return c.cb[n]; const P=checkPairs(), withN=P.filter(p=>p.acts.has(n)); if(withN.length<5) return c.cb[n]=null;
+  const cnt={}; withN.forEach(p=>p.acts.forEach(m=>{ if(m===n) return; const a=S.acts[m]; if(!a||a.weather||isCtx(m)||FACT.has(m)||['eten','gezond','medicatie','slaap','agenda'].includes(grpOf(m))||/^(thuis|buiten de deur)$/.test(m)) return; cnt[m]=(cnt[m]||0)+1; }));
+  const best=Object.entries(cnt).sort((a,b)=>b[1]-a[1])[0]; if(!best||best[1]/withN.length<.9) return c.cb[n]=null;
+  const m=best[0], st=a=>a.length?{n:a.length,m:avg(a.map(p=>p.d)),down:a.filter(p=>p.d<0).length,up:a.filter(p=>p.d>0).length}:{n:0};
+  return c.cb[n]={m,together:best[1],of:withN.length,both:st(withN.filter(p=>p.acts.has(m))),nAlone:st(withN.filter(p=>!p.acts.has(m))),mAlone:st(P.filter(p=>p.acts.has(m)&&!p.acts.has(n)))}; }
+const comboWord=x=>x.n<5?null:x.m<=-.05?'vaak lager':x.m>=.05?'vaak hoger':'geen duidelijk verschil';
+function comboLine(n,cb){ const t=[`${n} deed je bijna altijd samen met ${cb.m} (${cb.together} van de ${cb.of} keer).`];
+  const b=cb.both; if(b.n>=5) t.push(`Na die combinatie was je volgende check-in ${b.down} van de ${b.n} keer zwaarder en ${b.up} keer lichter.`);
+  const ma=comboWord(cb.mAlone); if(ma) t.push(`${cb.m} alleen: ${ma} (${cb.mAlone.n} keer).`);
+  const na=comboWord(cb.nAlone); t.push(na?`${n} zonder ${cb.m}: ${na} (${cb.nAlone.n} keer).`:`${n} zonder ${cb.m} kwam nog te weinig voor om iets te zeggen.`);
+  return t.join(' '); }
 // Wat voor je werkt, wat tegen je werkt: per ding, op de dag zelf én de dag erna.
 // Rijtje per ding: streepje van 'al je dagen' naar waar dagen met dit ding uitkwamen.
 function rowsHTML(items,refX,unit){ return items.map(x=>`<div class="mvr"><div class="nm">${esc(x.n)}</div>${mvb(refX,x.x)}<div class="ln">${esc(x.t||'')}${x.k?`${x.t?' · ':''}${x.k} ${unit||'dagen'}`:''}</div></div>`).join(''); }
@@ -808,10 +824,18 @@ function workList(){ const c=cache(); if(c.wkl) return c.wkl; const ds=ibDays();
   const voor=lift.filter(l=>l.k>=5&&!/^(Avery naar school|Boodschappen bezorgd)$/.test(l.n)&&!['agenda','eten','gezond'].includes(grpOf(l.n))).map(l=>({n:l.n,check:l,score:l.m*60}));
   out.filter(x=>x.same<=-T&&!x.right&&!voor.some(v=>v.n===x.n)).forEach(x=>voor.push({...x,score:-x.same}));
   tegenAll.sort((a,b)=>b.score-a.score); voor.sort((a,b)=>b.score-a.score); kost.sort((a,b)=>b.same-a.same);
-  return c.wkl={tegen:tegenAll.filter(x=>x.act).slice(0,10),speelt:tegenAll.filter(x=>!x.act).slice(0,6),voor:voor.slice(0,6),kost:kost.slice(0,4)}; }
+  // Samen zwaarder: twee dingen op één dag die samen zwaarder zijn dan elk los.
+  const samen=[]; { const ref=groupX(ds.map(x=>dayX(x.date))); const sets=ds.map(x=>({x:dayX(x.date),a:[...dayActs(x.date)].filter(n=>!skip(n)&&!/^(buiten de deur|lang buiten de deur)$/.test(n))}));
+    const pc={}; sets.forEach(d=>{ const a=d.a; for(let i=0;i<a.length;i++) for(let j=i+1;j<a.length;j++){ const k=[a[i],a[j]].sort().join(''); (pc[k]=pc[k]||[]).push(d.x); } });
+    for(const [k,xs] of Object.entries(pc)){ if(xs.length<5) continue; const [a,b]=k.split(''); const xa=sets.filter(d=>d.a.includes(a)&&!d.a.includes(b)).map(d=>d.x), xb=sets.filter(d=>d.a.includes(b)&&!d.a.includes(a)).map(d=>d.x);
+      if(xa.length<3||xb.length<3) continue; const xw=groupX(xs); if(xw>50) continue;
+      const da=dist(groupX(xa)), db=dist(groupX(xb)), dw=dist(xw); if(dw-Math.max(da,db)>=3&&dw-dist(ref)>=4) samen.push({a,b,n:xs.length,xw,xa:groupX(xa),xb:groupX(xb),ref,score:dw-Math.max(da,db)}); }
+    samen.sort((p,q)=>q.score-p.score); }
+  return c.wkl={samen:samen.slice(0,5),tegen:tegenAll.filter(x=>x.act).slice(0,10),speelt:tegenAll.filter(x=>!x.act).slice(0,6),voor:voor.slice(0,6),kost:kost.slice(0,4)}; }
 function workHTML(){ const W=workList(); if(!W||(!W.tegen.length&&!W.voor.length)) return '';
   const baseX=groupX(ibDays().map(x=>dayX(x.date)))||30;
-  const line=x=>{ if(x.check){ const k=x.check; const base=baseX, dir=base<50?1:-1; const to=Math.max(3,Math.min(97,base+dir*k.m*50));
+  const line=x=>{ if(x.check){ const k=x.check; const base=baseX, dir=base<50?1:-1; const to=Math.max(3,Math.min(97,base+dir*k.m*50)); const cb=k.m<0?comboOf(x.n):null;
+      if(cb&&cb.both.n>=5&&cb.both.m<0) return `<div class="nm">${esc(x.n)} + ${esc(cb.m)}</div>${mvb(base,to)}<div class="ln">${esc(comboLine(x.n,cb))}</div>`;
       return `<div class="nm">${esc(x.n)}</div>${mvb(base,to)}<div class="ln">${k.m>0?`Na ${esc(x.n)} kwam je volgende check-in ${k.up} van de ${k.k} keer dichter bij jouw plek.`:`Na ${esc(x.n)} was je volgende check-in ${k.down} van de ${k.k} keer zwaarder.`}</div>`; }
     if(x.hist){ const h=x.hist; const t=[]; if(h.pd>=.1) t.push(`Dagen met ${x.n} waren vaker zwaar dan je gewone dag (${h.heavy} van de ${h.days} dagen)`); if(h.pn>=.1) t.push(h.pd>=.1?'en de dag erna ook':`De dag na ${x.n} was vaker zwaar (${h.next} van de ${h.pdN} keer)`);
       return `<div class="nm">${esc(x.n)}</div>${mvb(x.xo,Math.max(3,x.xw))}<div class="ln">${esc(t.join(', '))}.</div>`; }
@@ -826,6 +850,7 @@ function workHTML(){ const W=workList(); if(!W||(!W.tegen.length&&!W.voor.length
   return `<div class="card"><h3>Wat tegen je werkt</h3><p class="muted">Dingen die je doet of die gepland staan, en die je naar zwaar trekken, op de dag zelf of de dag erna.</p>${leg}
     ${W.tegen.map(x=>`<div class="mvr">${line(x)}</div>`).join('')||'<p class="muted">Nog niets dat er duidelijk uitspringt.</p>'}
     ${W2.length?`<p style="margin-top:12px"><b>Voor je schrijfochtend:</b> ${esc(joinNice(W2,'en'))} ${W2.length===1?'werkt':'werken'} bij jou de dag erna nog door. Staat dat de dag vóór je schrijfdag gepland, dan weet je dat de ochtend erna kleiner kan zijn.</p>`:''}</div>
+    ${W.samen&&W.samen.length?`<div class="card"><h3>Samen zwaarder</h3><p class="muted">Twee dingen op één dag die samen zwaarder zijn dan elk los.</p>${leg}${W.samen.map(x=>`<div class="mvr"><div class="nm">${esc(x.a)} + ${esc(x.b)}</div>${mvb(x.ref,x.xw)}<div class="ln">${x.n} dagen samen, en dan zwaarder dan ${esc(x.a)} alleen of ${esc(x.b)} alleen.</div></div>`).join('')}</div>`:''}
     ${W.speelt.length?`<div class="card"><h3>Wat erbij speelt</h3><p class="muted">Geen dingen die je doet, maar wel dingen die je dag zwaarder maken. Handig om te weten, zodat je eromheen kunt plannen.</p>${leg}${W.speelt.map(x=>`<div class="mvr">${line(x)}</div>`).join('')}</div>`:''}
     ${W.kost.length?`<div class="card"><h3>Leuk, maar kost wel</h3><p class="muted">Fijne dingen die je naar rechts trekken: ook die vragen energie.</p>${W.kost.map(x=>`<div class="mvr">${line(x)}</div>`).join('')}</div>`:''}
     <div class="card"><h3>Wat voor je werkt</h3><p class="muted">Wat je dichter bij jouw plek brengt.</p>${leg}${W.voor.map(x=>`<div class="mvr">${line(x)}</div>`).join('')||'<p class="muted">Nog niets dat er duidelijk uitspringt.</p>'}</div>`; }
@@ -930,7 +955,7 @@ function watchList(){ const c=cache(); if(c.wl) return c.wl; const from=addDays(
   return c.wl=Object.values(L).filter(x=>x.k>=8&&['hobby','beweging'].includes(grpOf(x.n))&&!isRest(x.n)).map(x=>{ const st=as[x.n.toLowerCase()]; return {...x,m:x.sum/x.k,nextWorse:st&&st.pd>=5?st.pn-dd.baseN:0}; })
     .filter(x=>x.m<=-.06&&x.down/x.k>=.5&&!liftList().some(y=>y.n===x.n)).sort((a,b)=>a.m-b.m); }
 function watchHTML(){ const L=watchList().slice(0,4); if(!L.length) return '';
-  return `<div class="card"><h3>Om in de gaten te houden</h3><p class="muted">Na deze dingen was je volgende check-in vaak wat lager. Dat kan toeval zijn, of het kost meer dan het voelt. Geen regel, alleen iets om op te letten.</p><ul class="list">${L.map(x=>`<li><div class="kv"><span>${esc(x.n)}</span><span class="muted">${x.down} van ${x.k} keer lager</span></div>${x.nextWorse>=.1?'<span class="muted">Ook de dag erna was vaker zwaar.</span>':''}</li>`).join('')}</ul></div>`; }
+  if(false) return `<div class="card"><h3>Om in de gaten te houden</h3><p class="muted">Na deze dingen was je volgende check-in vaak wat lager. Dat kan toeval zijn, of het kost meer dan het voelt. Geen regel, alleen iets om op te letten.</p><ul class="list">${L.map(x=>`<li><div class="kv"><span>${esc(x.n)}</span><span class="muted">${x.down} van ${x.k} keer lager</span></div>${x.nextWorse>=.1?'<span class="muted">Ook de dag erna was vaker zwaar.</span>':''}</li>`).join('')}</ul></div>`; }
 
 /* ================= Wat jou omhoog helpt ================= */
 // Per ding: hoe je volgende check-in was vergeleken met de vorige (energie + stemming), als je het daartussen deed.
@@ -1492,39 +1517,64 @@ function periods(){ // aaneengesloten weken die duidelijk zwaarder of lichter wa
     return {k:r.k,a,b,w:r.end-r.start+1,more:ratio}; }).reverse();
 }
 let LINE_RANGE='jaar';
+// Je lijn op de balk: midden = jouw plek (tussen de groene lijnen), onder = zwaar, boven = vol (leuk, kost wel).
+// Per week een bolletje, met een streepje van je zwaarste tot je lichtste dag.
+function lineWeeks(range){ const c=cache(); c.lw=c.lw||{}; if(c.lw[range]) return c.lw[range];
+  const dd=dayData(); const from=range==='alles'?'0000':addDays(today(),range==='jaar'?-365:-92); const w={};
+  for(const d of dd.days){ if(d.date<from) continue; const x=dayX(d.date); if(x==null) continue; const k=monday(d.date); (w[k]=w[k]||[]).push({date:d.date,x,sick:d.sick}); }
+  return c.lw[range]=Object.keys(w).sort().map(k=>{ const ds=w[k], ok=ds.filter(d=>!d.sick), use=ok.length?ok:ds;
+    const wx=groupX(use.map(d=>d.x)); const side=use.map(d=>d.x).filter(v=>wx<=55?v<=60:v>=40); // streepje alleen aan de kant waar de week lag
+    return {k,ds,x:wx,lo:Math.min(...side),hi:Math.max(...side),sick:ds.filter(d=>d.sick).length>ds.length/2}; }); }
+const zoneOfX=x=>{ const d=Math.abs(x-50); return d<16.5?'g':d<33?'o':'r'; };
+const ZCOL={g:'#86a893',o:'#d9a24a',r:'#c9705a'};
 function lineHTML(){
-  const ws=weeks(LINE_RANGE); const dd=dayData();
-  if(ws.length<3) return `<p class="muted">Nog te weinig weken om een lijn te tekenen.</p>`;
-  const W=340,H=150,P={l:6,r:6,t:14,b:20}; const x=i=>P.l+(W-P.l-P.r)*(ws.length===1?.5:i/(ws.length-1));
-  const vmin=Math.min(...ws.map(w=>w.s),dd.lo)-.03, vmax=Math.max(...ws.map(w=>w.s),dd.hi)+.03;
-  const y=v=>P.t+(H-P.t-P.b)*((v-vmin)/(vmax-vmin)); // boven = lichter, onder = zwaarder
-  // seizoensbanden
-  let bands=''; let cur=null,st=0; ws.forEach((w,i)=>{const s=seasonOf(w.k); if(s!==cur){ if(cur!==null) bands+=band(st,i-1,cur); cur=s; st=i; }}); bands+=band(st,ws.length-1,cur);
-  function band(a,b,s){ const x1=a===0?P.l:(x(a)+x(a-1))/2, x2=b===ws.length-1?W-P.r:(x(b)+x(b+1))/2; const alt=['winter','zomer'].includes(s);
-    return `<rect x="${x1}" y="${P.t}" width="${Math.max(0,x2-x1)}" height="${H-P.t-P.b}" fill="var(--chip)" opacity="${alt?.55:0}"/><text x="${(x1+x2)/2}" y="${H-6}" text-anchor="middle" font-size="9" fill="var(--muted)">${x2-x1>34?s:''}</text>`; }
-  const path=ws.map((w,i)=>`${i?'L':'M'}${x(i).toFixed(1)},${y(w.s).toFixed(1)}`).join('');
-  const hit=ws.map((w,i)=>`<rect class="wk" data-i="${i}" x="${(i?(x(i)+x(i-1))/2:P.l).toFixed(1)}" y="0" width="${((i<ws.length-1?(x(i)+x(i+1))/2:W-P.r)-(i?(x(i)+x(i-1))/2:P.l)).toFixed(1)}" height="${H}" fill="transparent"/>`).join('');
+  const ws=lineWeeks(LINE_RANGE); if(ws.length<3) return `<p class="muted">Nog te weinig weken om een lijn te tekenen.</p>`;
+  const W=340,H=200,P={l:34,r:8,t:10,b:44}; const x=i=>P.l+(W-P.l-P.r)*(ws.length===1?.5:i/(ws.length-1));
+  const top=Math.min(100,Math.max(72,...ws.map(w=>w.x+8))); const y=v=>P.t+(H-P.t-P.b)*(1-v/top);
+  const hl=(v,col,dash,w)=>v<=top?`<line x1="${P.l}" x2="${W-P.r}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="${col}" stroke-width="${w||1}" ${dash?'stroke-dasharray="4 4"':''} opacity="${dash?1:.85}"/>`:'';
+  const grid=hl(83.5,'#d9a24a',0,1)+hl(66.5,'#5f8a6f',0,1.5)+hl(50,'#5f8a6f',1,1)+hl(33.5,'#5f8a6f',0,1.5)+hl(17,'#d9a24a',0,1);
+  const lab=(v,t)=>v<=top?`<text x="${P.l-4}" y="${(y(v)+3).toFixed(1)}" font-size="9" text-anchor="end" fill="var(--muted)">${t}</text>`:'';
+  // vloeiende lijn door de weekbolletjes
+  const pts=ws.map((w,i)=>[x(i),y(w.x)]); let path=`M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+  for(let i=1;i<pts.length;i++){ const [x0,y0]=pts[i-1],[x1,y1]=pts[i], cx=(x0+x1)/2; path+=` C${cx.toFixed(1)},${y0.toFixed(1)} ${cx.toFixed(1)},${y1.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)}`; }
+  const rng=ws.map((w,i)=>`<line x1="${x(i).toFixed(1)}" x2="${x(i).toFixed(1)}" y1="${y(Math.max(0,w.lo)).toFixed(1)}" y2="${y(Math.min(top,w.hi)).toFixed(1)}" stroke="${ZCOL[zoneOfX(w.x)]}" stroke-width="3" stroke-linecap="round" opacity=".35"/>`).join('');
+  const r=ws.length>30?3.5:5;
+  const dots=ws.map((w,i)=>{ const c=ZCOL[zoneOfX(w.x)]; return w.sick?`<circle cx="${x(i).toFixed(1)}" cy="${y(w.x).toFixed(1)}" r="${r}" fill="var(--card)" stroke="${c}" stroke-width="2"/>`:`<circle cx="${x(i).toFixed(1)}" cy="${y(w.x).toFixed(1)}" r="${r}" fill="${c}" stroke="var(--card)" stroke-width="1.5"/>`; }).join('');
+  // onder de lijn: schrijfdagen en ziek
+  const step=(W-P.l-P.r)/Math.max(1,ws.length-1)/7, dx=dd=>{ const i=ws.findIndex(w=>w.k===monday(dd)); const off=(new Date(dd+'T12:00').getDay()+6)%7; return x(i)+(off-3)*step; };
+  const base=H-P.b+8; let marks='';
+  ws.forEach(w=>w.ds.forEach(d=>{ if(wroteOn(d.date)) marks+=`<rect x="${(dx(d.date)-1).toFixed(1)}" y="${base}" width="2.5" height="9" rx="1" fill="#5f8a6f"/>`; if(d.sick) marks+=`<rect x="${(dx(d.date)-step/2).toFixed(1)}" y="${base+12}" width="${Math.max(2,step).toFixed(1)}" height="4" fill="#c9705a" opacity=".55"/>`; }));
+  const MN=['jan','feb','mrt','apr','mei','jun','jul','aug','sep','okt','nov','dec']; let months='', lastM=-1, lastX=-99;
+  ws.forEach((w,i)=>{ const m=+w.k.slice(5,7)-1; if(m!==lastM&&x(i)-lastX>22){ months+=`<text x="${x(i).toFixed(1)}" y="${H-4}" font-size="9" fill="var(--muted)" text-anchor="middle">${MN[m]}${LINE_RANGE!=='3mnd'&&m===0?' '+w.k.slice(2,4):''}</text>`; lastX=x(i); } lastM=m; });
+  const hit=ws.map((w,i)=>`<rect class="wk" data-i="${i}" x="${(i?(x(i)+x(i-1))/2:P.l).toFixed(1)}" y="0" width="${((i<ws.length-1?(x(i)+x(i+1))/2:W-P.r)-(i?(x(i)+x(i-1))/2:P.l)).toFixed(1)}" height="${H-P.b}" fill="transparent"/>`).join('');
   return `<div class="row" id="lnR">${[['3mnd','3 maanden'],['jaar','jaar'],['alles','alles']].map(([k,t])=>`<button class="chip ${LINE_RANGE===k?'on':''}" data-r="${k}">${t}</button>`).join('')}</div>
-   <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;margin-top:8px;touch-action:pan-y" id="lnS" role="img" aria-label="Je lijn per week, boven is lichter, onder is zwaarder">
-     ${bands}
-     <line x1="${P.l}" x2="${W-P.r}" y1="${y(dd.med)}" y2="${y(dd.med)}" stroke="var(--line)" stroke-width="1" stroke-dasharray="3 3"/>
-     <text x="${P.l+2}" y="${P.t-4}" font-size="9" fill="var(--muted)">lichter</text><text x="${P.l+2}" y="${H-P.b-3}" font-size="9" fill="var(--muted)">zwaarder</text>
-     <path d="${path}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-     <circle id="lnDot" r="4" fill="var(--accent)" stroke="var(--card)" stroke-width="2" cx="${x(ws.length-1)}" cy="${y(ws[ws.length-1].s)}"/>
-     <line id="lnX" x1="0" x2="0" y1="${P.t}" y2="${H-P.b}" stroke="var(--muted)" stroke-width="1" opacity="0"/>
-     ${hit}
+   <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;margin-top:8px;touch-action:pan-y" id="lnS" role="img" aria-label="Je lijn per week op de balk: midden is jouw plek, onder zwaar, boven vol">
+     ${grid}${top>=80?lab(top-4,'vol'):''}${lab(50,'plek')}${lab(8,'zwaar')}
+     ${rng}<path d="${path}" fill="none" stroke="var(--ink)" stroke-width="2" stroke-linecap="round" opacity=".8"/>${dots}
+     <line id="lnX" x1="0" x2="0" y1="${P.t}" y2="${H-P.b}" stroke="var(--ink)" stroke-width="1" opacity="0"/>
+     ${marks}${months}${hit}
    </svg>
-   <p class="muted" id="lnT" style="margin-top:2px">Tik op een week. Boven is lichter, onder zwaarder. Het stippellijntje is jouw gewone dag.</p>`;
+   <div class="row wrap" style="gap:12px;font-size:12px;opacity:.75;margin-top:2px"><span><i style="display:inline-block;width:3px;height:10px;background:#5f8a6f;border-radius:1px;vertical-align:-1px;margin-right:5px"></i>geschreven</span><span><i style="display:inline-block;width:14px;height:4px;background:#c9705a;opacity:.55;vertical-align:2px;margin-right:5px"></i>ziek</span><span><i style="display:inline-block;width:3px;height:12px;background:#d9a24a;opacity:.4;border-radius:2px;vertical-align:-2px;margin-right:5px"></i>zwaarste tot lichtste dag</span></div>
+   <div id="lnT" class="muted" style="margin-top:8px">Tik op een week om te zien wat er speelde.</div>`;
 }
+function weekDetail(w){ const dd=dayData(); const z=zoneOfX(w.x); const zt={g:'in jouw plek',o:'net naast jouw plek',r:w.x<50?'zwaar':'erg vol'}[z];
+  const wrote=w.ds.filter(d=>wroteOn(d.date)).length, sick=w.ds.filter(d=>d.sick).length;
+  const sorted=[...w.ds].filter(d=>!d.sick).sort((a,b)=>Math.abs(b.x-50)-Math.abs(a.x-50)); const DN=d=>DAGN[new Date(d+'T12:00').getDay()];
+  // vaker dan normaal: wat deze week meer voorkwam dan in je gewone weken
+  const tot=dd.days.length||1, cnt={}; w.ds.forEach(d=>dayActs(d.date).forEach(n=>cnt[n]=(cnt[n]||0)+1));
+  const sf=new Set(steadyFactors()); const more=Object.entries(cnt).filter(([n,k])=>{ const a=S.acts[n]; if(!a||a.weather||grpOf(n)==='weer'||sf.has(n)||FACT.has(n)||['eten','gezond','medicatie'].includes(grpOf(n))||/^(thuis|Avery bij ons|Jordy)$/.test(n)) return false; const st=dd.cnt[n]; const base=st?st.days/tot:0; return k>=2&&k/w.ds.length-base>=.3; }).sort((a,b)=>b[1]-a[1]).slice(0,4).map(x=>x[0]);
+  const bits=[`<b>Week van ${fmtD(w.k)} · ${zt}</b>`];
+  const t=[]; t.push(`${w.ds.length} ${w.ds.length===1?'dag':'dagen'} met check-ins`); if(wrote) t.push(`${wrote} keer geschreven`); if(sick) t.push(`${sick} ${sick===1?'dag':'dagen'} ziek`);
+  bits.push(t.join(' · ')+'.');
+  if(sorted.length>=2) bits.push(`Zwaarste dag: ${DN(sorted[0].date)}. Lichtste dag: ${DN(sorted[sorted.length-1].date)}.`);
+  if(more.length) bits.push(`Vaker dan normaal: ${esc(joinNice(more,'en'))}.`);
+  return `<div style="background:var(--chip);border-radius:12px;padding:10px 12px;line-height:1.5;color:var(--ink)">${bits.join('<br>')}</div>`; }
 function bindLine(){
-  const ws=weeks(LINE_RANGE), dd=dayData(); const svg=document.getElementById('lnS'); if(!svg) return;
+  const ws=lineWeeks(LINE_RANGE); const svg=document.getElementById('lnS'); if(!svg) return;
   document.querySelectorAll('#lnR [data-r]').forEach(b=>b.onclick=()=>{LINE_RANGE=b.dataset.r; document.getElementById('lnBox').innerHTML=lineHTML(); bindLine();});
-  const show=i=>{ const w=ws[i]; const r=svg.querySelector(`.wk[data-i="${i}"]`); const cx=+r.getAttribute('x')+(+r.getAttribute('width'))/2;
-    const dot=svg.querySelector('#lnDot'), ln=svg.querySelector('#lnX'); const pts=svg.querySelector('path').getAttribute('d').split(/[ML]/).filter(Boolean)[i].split(',');
-    dot.setAttribute('cx',pts[0]); dot.setAttribute('cy',pts[1]); ln.setAttribute('x1',pts[0]); ln.setAttribute('x2',pts[0]); ln.setAttribute('opacity',.4);
-    const lab=w.s>=dd.hi?'zwaarder dan gewoon':w.s<=dd.lo?'lichter dan gewoon':'rond je gewone dag';
-    document.getElementById('lnT').textContent=`Week van ${fmtD(w.k)}: ${lab} · ${w.n} ${w.n===1?'dag':'dagen'} met check-ins.`; };
-  svg.querySelectorAll('.wk').forEach(r=>{ r.onclick=()=>show(+r.dataset.i); r.onmouseenter=()=>show(+r.dataset.i); });
+  const show=i=>{ const r=svg.querySelector(`.wk[data-i="${i}"]`); const ln=svg.querySelector('#lnX'); const cx=+r.getAttribute('x')+(+r.getAttribute('width'))/2;
+    ln.setAttribute('x1',cx); ln.setAttribute('x2',cx); ln.setAttribute('opacity',.25); document.getElementById('lnT').innerHTML=weekDetail(ws[i]); };
+  svg.querySelectorAll('.wk').forEach(r=>{ r.onclick=()=>show(+r.dataset.i); });
 }
 /* ================= Meer inzicht ================= */
 const DAGN=['zondag','maandag','dinsdag','woensdag','donderdag','vrijdag','zaterdag'];
