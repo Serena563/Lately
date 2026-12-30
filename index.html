@@ -100,7 +100,7 @@ details>summary::-webkit-details-marker{display:none}
 <input type="file" id="fileJson" accept=".json,application/json" hidden>
 <script>
 "use strict";
-const VERSION='2026-12-27a';
+const VERSION='2026-12-30a';
 /* ================= Opslag ================= */
 const KEY='lately-v3';
 const DEF={
@@ -1771,6 +1771,25 @@ function deskImport(x){
   }
   if(n){ C=null; save(); } return n;
 }
+// Per dag wat je bureau nodig heeft: stemming, energie en prikkels (1 tot 5), slaap, weer en wat je deed.
+// Ook op dagen dat je niet schrijft. Lichaam, medicijnen en zorgafspraken gaan niet mee.
+const DESK_WX={regen:'rain',zon:'sun',bewolkt:'clouds',wind:'wind',storm:'storm',hitte:'hot',warm:'hot',koud:'cold'};
+const DESK_DID=new Set(['rust','herstel','hobby','beweging','huis','avery','uit']);
+const DESK_SKIP=/^(schrijven|herschrijven|worldbuilding|denktijd|manuscript geopend|versie af|woorden geschrapt|in bed)$/;
+function deskDay(date){
+  const es=entriesOn(date), out={};
+  const five=(ids,flip)=>{ const xs=[]; es.forEach(e=>{ const a=e.ans||{}; const id=ids.find(i=>a[i]!=null); if(id!=null) xs.push(flip?1-a[id]:+a[id]); }); return xs.length?Math.max(1,Math.min(5,Math.round(1+avg(xs)*4))):null; };
+  const m=five(['stemming']), en=five(['energie']), se=five(['prikkels','geluid'],true);
+  if(m!=null) out.mood=m; if(en!=null) out.energy=en; if(se!=null) out.sensory=se;
+  const acts=new Set(); es.forEach(e=>(e.acts||[]).forEach(n=>acts.add(n))); S.events.forEach(ev=>{ if(ev.kind==='deed'&&ev.date===date) (ev.acts||[]).forEach(n=>acts.add(n)); });
+  const has=(...l)=>l.some(n=>acts.has(n));
+  if(has('slecht geslapen','nachtmerries')) out.sleep='bad'; else if(has('goed geslapen','uitgeslapen')) out.sleep='good'; else if(has('redelijk geslapen',"'s nachts wakker")) out.sleep='fair';
+  const did=[...acts].filter(n=>DESK_DID.has(grpOf(n))&&!DESK_SKIP.test(n)).slice(0,6); if(did.length) out.did=did;
+  if(!Object.keys(out).length) return null;
+  const wx=[...new Set(wxActs(date).map(n=>DESK_WX[n]).filter(Boolean))]; if(wx.length) out.weather=wx;
+  return out;
+}
+function deskDays(){ const from=addDays(today(),-120), out={}; new Set([...S.entries.map(e=>e.date),...S.events.filter(e=>e.kind==='deed').map(e=>e.date)]).forEach(d=>{ if(d<from||d>today()) return; const x=deskDay(d); if(x) out[d]=x; }); return out; }
 // wat Lately aan je bureau vertelt: hoe je dag ervoor staat, en welk bordje past
 function deskStatus(){
   const d=today(); const es=entriesOn(d).filter(e=>!e.light); const e=es[es.length-1]; const p=e?pos(e):null;
@@ -1782,14 +1801,15 @@ function deskStatus(){
     or:['A full but good day. A medium plate keeps some energy for tonight.','Fun, and it cost something. Go for a medium plate.'],
     rr:['A lot already today. Keep writing light, a small plate is plenty.','You have done a lot. Writing can be small today.']};
   const en=z?EN[z][seed%EN[z].length]:'';
-  return {date:d,at:Date.now(),zone:z,plate,en,label:dayLabel(d)};
+  const days=deskDays(), all=entriesOn(d);
+  return {date:d,at:Date.now(),zone:z,plate,en,label:dayLabel(d),days,today:days[d]||null,checkins:all.length,lastTime:all.length?all[all.length-1].time:null,cycle:cycleStarts().starts.slice(-12)};
 }
 async function deskSync(force){
   if(!deskOn()) return; const t=await deskToken(); if(!t){ DESK.state='fout'; return; }
   try{
     const r=await fetch('https://content.dropboxapi.com/2/files/download',{method:'POST',headers:{Authorization:'Bearer '+t,'Dropbox-API-Arg':JSON.stringify({path:'/desk-to-lately.json'})}});
     if(r.ok){ DESK.n=deskImport(await r.json()); DESK.state='ok'; } else if(r.status===409) DESK.state='leeg'; else DESK.state='fout';
-    const st=deskStatus(); const sig=st.date+st.zone+st.en;
+    const st=deskStatus(); const sig=JSON.stringify({...st,at:0});
     if(force||sig!==DESK.sent){ const u=await fetch('https://content.dropboxapi.com/2/files/upload',{method:'POST',headers:{Authorization:'Bearer '+t,'Content-Type':'application/octet-stream','Dropbox-API-Arg':JSON.stringify({path:'/lately-status.json',mode:'overwrite',mute:true})},body:JSON.stringify(st)}); if(u.ok) DESK.sent=sig; }
     DESK.at=Date.now(); if(DESK.n&&(TAB==='vandaag')) render();
   }catch(e){ DESK.state='fout'; }
