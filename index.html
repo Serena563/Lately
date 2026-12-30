@@ -100,7 +100,7 @@ details>summary::-webkit-details-marker{display:none}
 <input type="file" id="fileJson" accept=".json,application/json" hidden>
 <script>
 "use strict";
-const VERSION='2026-12-30a';
+const VERSION='2026-12-30b';
 /* ================= Opslag ================= */
 const KEY='lately-v3';
 const DEF={
@@ -753,18 +753,86 @@ function restPool(){ const c=cache(); if(c.rp) return c.rp; const from=addDays(t
 function restNow(date,time){ const pool=restPool(); if(meOut(date,time)) return pool.map(r=>({...r,ok:false,out:true})); const away=kidAway(date,time); return pool.map(r=>({...r,ok:away||r.kid})); }
 
 /* ================= Voorspellingen ================= */
+// Elke verwachting die Lately geeft, wordt bewaard en later nagekeken tegen hoe de dag echt was.
+const PREDN={ochtend:'Zo begon je dag',blok:'Verwachting voor vandaag',morgen:'Morgen waarschijnlijk',week:'Je week vooruit'};
+function predLog(kind,date,guess){ S.preds=S.preds||[]; const id=kind+'|'+date; const x=S.preds.find(p=>p.id===id);
+  if(x){ if(x.guess!==guess&&date>today()) { x.guess=guess; save(true); } return; } S.preds.push({id,kind,date,guess,at:Date.now()}); if(S.preds.length>400) S.preds=S.preds.slice(-400); save(true); }
+function predScore(){ const c=cache(); if(c.ps) return c.ps; const dd=dayData(), out={};
+  (S.preds||[]).forEach(p=>{ if(p.date>=today()) return; const x=dd.idx.get(p.date); if(!x||x.sick) return; const ok=p.guess==='zwaar'?x.heavy:!x.heavy; const o=out[p.kind]=out[p.kind]||{k:0,n:0}; o.n++; if(ok) o.k++; });
+  return c.ps=out; }
+// Een soort verwachting die vaak niet klopt (8+ keer, minder dan 55%), laat Lately weg.
+const predShow=kind=>{ const o=predScore()[kind]; return !(o&&o.n>=8&&o.k/o.n<.55); };
+const predTrustLine=kind=>{ const o=predScore()[kind]; return o&&o.n>=5?` <span style="opacity:.75">Tot nu toe klopte dit ${o.k} van de ${o.n} keer.</span>`:''; };
+function predHTML(){ const ps=predScore(); const ks=Object.keys(PREDN).filter(k=>ps[k]&&ps[k].n>=3); if(!ks.length) return '';
+  return `<div class="card"><h3>Klopten de verwachtingen?</h3><p class="muted">Lately kijkt achteraf of zijn verwachtingen uitkwamen. Wat vaak niet klopt, laat hij vanzelf weg.</p><ul class="list">${ks.map(k=>{const o=ps[k];return `<li style="flex-direction:row;justify-content:space-between"><span>${PREDN[k]}</span><span class="muted">${o.k} van ${o.n}${o.n>=8&&o.k/o.n<.55?' · staat uit':''}</span></li>`;}).join('')}</ul></div>`; }
+
+// ---- 3: één verwachting voor morgen
+function tomorrowGuess(){ const d=today(), t=addDays(d,1); const dd=dayData(); if(dd.days.length<20) return null;
+  const ok=dd.days.filter(x=>!x.sick); const nx=x=>{ const y=dd.idx.get(addDays(x.date,1)); return y&&!y.sick?y:null; };
+  const rate=a=>a.length?a.filter(x=>nx(x).heavy).length/a.length:null;
+  let p=dd.baseN, why=[];
+  const td=dd.idx.get(d); if(td&&!td.sick){ const same=ok.filter(x=>nx(x)&&x.heavy===td.heavy); const r=rate(same); if(r!=null&&same.length>=8){ p=(p+r)/2; if(td.heavy&&r-dd.baseN>=.08) why.push('vandaag was zwaar'); } }
+  const mg=morgenTonight(), mt=morgenTrust();
+  if(mg!=null&&mt&&mt.ok){ const g=mg<.34?1:mg>.66?0:.5; const pg=g===1?.8:g===0?.25:.45; p=(p+pg*2)/3; why.push(`je eigen gevoel: ${mg<.34?'weinig':mg>.66?'veel':'gewone'} ruimte`); }
+  const wa=weekAhead().find(x=>x.d===t); if(wa){ if(wa.heavyNow.length){ p+=.12; why.push('morgen staat '+joinNice(wa.heavyNow,'en')); } if(wa.many){ p+=.06; why.push('morgen is je agenda voller dan normaal'); } }
+  const wy=weekAhead().find(x=>x.d===d); if(wy&&(wy.heavyNext.length||wy.social.length)){ p+=.1; why.push(wy.social.length?'vandaag was een dag met mensen':'na '+joinNice(wy.heavyNext,'en')+' is de dag erna vaak zwaarder'); }
+  const sl=S.sleep[d]; if(sl&&sl.bed&&mins(sl.bed)>=mins(lastBlock().time)+60){ p+=.05; why.push('laat naar bed'); }
+  p=Math.max(0,Math.min(1,p)); const guess=p>=.6?'zwaar':p<=.35?'ruimte':'gewoon';
+  return {guess,p,why,writeDay:isWriteDay(t)}; }
+function tomorrowHTML(){ if(mins(nowT())<mins('18:00')) return ''; if(!predShow('morgen')) return ''; const g=tomorrowGuess(); if(!g) return '';
+  predLog('morgen',addDays(today(),1),g.guess==='zwaar'?'zwaar':'ruimte');
+  const L={zwaar:'zwaar',gewoon:'een gewone dag',ruimte:'wat ruimte'}[g.guess];
+  return `<div class="card"><h3>Morgen waarschijnlijk: ${L}</h3><p class="muted">${g.why.length?'Waarom: '+esc(joinNice(g.why,'en'))+'.':''}${g.writeDay?' Morgen is je schrijfochtend'+(g.guess==='zwaar'?'; klein schrijven of denktijd telt ook.':'.'):''}${predTrustLine('morgen')}</p></div>`; }
+
+// ---- 4/6: schrijven
+const WRITE_ACTS=new Set(['schrijven','herschrijven','worldbuilding','denktijd','manuscript geopend']);
+const isWriteDay=date=>(S.settings.writeDays||[2]).includes(new Date(date+'T12:00').getDay());
+const wroteOn=date=>[...dayActs(date)].some(n=>WRITE_ACTS.has(n))||S.events.some(e=>e.src==='desk'&&e.date===date);
+const deskUrl=()=>S.settings.deskUrl||'https://serena563.github.io/TheWritersDesk/';
+function writeRoom(){ const d=today(), t=nowT(); if(sickDay(d)||wroteOn(d)||S.writeSkip===d||curOut()) return null;
+  const wd=new Date(d+'T12:00').getDay(); const school=wd>=1&&wd<=5&&!noSchoolOn(d); const wday=isWriteDay(d); if(!school&&!wday) return null;
+  const hb=heaviestBlock(); let lim=mins('12:30'); if(hb&&hb.b){ const bs=blocksSorted(), i=bs.findIndex(b=>b.id===hb.id); if(i>=1) lim=Math.min(lim,mins(bs[i-1].time)-120); }
+  if(mins(t)>=lim||mins(t)<mins(blocksSorted()[0].time)) return null;
+  const last=entriesOn(d).filter(e=>!e.light).slice(-1)[0]; if(!last||last.date!==d) return null; const p=pos(last), a=last.ans||{};
+  if(!p||p.zone==='rl'||p.zone==='rr'||(a.energie!=null&&a.energie<1/3-.01)||(a.thee!=null&&a.thee<.5)) return null;
+  return {wday}; }
+function writeRoomHTML(){ const w=writeRoom(); if(!w) return '';
+  const t=w.wday?'Het is je schrijfochtend, en je check-in laat ruimte zien. Zin in 20 minuten schrijven? Denktijd telt ook.':'Je check-in lijkt op die van je eerdere schrijfmomenten. Zin in 20 minuten schrijven? Denktijd telt ook.';
+  return `<div class="card" id="wrCard"><h3>Er lijkt ruimte</h3><p class="muted">${t}</p><div class="row"><a class="btn small" id="wrGo" href="${esc(deskUrl())}" target="_blank" rel="noopener" style="text-decoration:none">Open TheWritersDesk</a><button class="btn ghost small" id="wrNo">niet vandaag</button></div></div>`; }
+function bindWrite(){ const c=document.getElementById('wrCard'); if(!c) return;
+  document.getElementById('wrNo').onclick=()=>{ S.writeSkip=today(); save(true); render(); };
+  document.getElementById('wrGo').onclick=()=>{ S.writeSkip=today(); save(true); setTimeout(()=>{ try{ deskSync(true); }catch(e){} },500); }; }
+// ---- 5: wat schrijven met je dagen doet
+function writeInsightHTML(){ const dd=dayData(); const from=addDays(today(),-120);
+  const ds=dd.days.filter(x=>!x.sick&&x.date>=from&&entriesOn(x.date).some(e=>e.source!=='daylio'&&!e.light)); if(ds.length<20) return '';
+  const sc=x=>{ const v=entriesOn(x.date).filter(e=>!e.light&&scE(e)!=null).map(scE); return v.length?avg(v):null; };
+  const w=ds.filter(x=>wroteOn(x.date)), o=ds.filter(x=>!wroteOn(x.date)); if(w.length<5||o.length<5) return '';
+  const m=a=>avg(a.map(sc).filter(v=>v!=null)); const nx=a=>a.map(x=>dd.idx.get(addDays(x.date,1))).filter(y=>y&&!y.sick).map(sc).filter(v=>v!=null);
+  const pct=v=>Math.round(v*100); const nw=nx(w), no=nx(o);
+  const wdN=['zo','ma','di','wo','do','vr','za'], room={};
+  S.entries.filter(e=>e.source!=='daylio'&&!e.light&&e.date>=from&&!sickDay(e.date)&&['b1','b2','b3'].includes(e.blockId)&&!noSchoolOn(e.date)).forEach(e=>{ const g=new Date(e.date+'T12:00').getDay(); if(g<1||g>5) return; const r=room[g]=room[g]||{k:0,n:0}; r.n++; const a=e.ans||{}; if((a.energie||0)>=1/3-.01&&(a.thee||0)>=.5) r.k++; });
+  const best=Object.entries(room).filter(([,r])=>r.n>=10).map(([g,r])=>({g:+g,...r,f:r.k/r.n})).sort((a,b)=>b.f-a.f).slice(0,3);
+  return `<div class="card"><h3>Schrijven en je dagen</h3><p class="muted">Op dagen dat je schreef, kwam je gemiddeld uit op ${pct(m(w))}, op andere dagen op ${pct(m(o))} (0 = op, 100 = goed). ${nw.length>=4&&no.length>=4?`De dag erna: ${pct(avg(nw))} tegenover ${pct(avg(no))}. `:''}Schrijven lijkt je dus niets extra's te kosten, al kan het ook zijn dat je schrijft óp betere dagen.</p>
+    ${best.length?`<p class="muted" style="margin-top:8px">Ochtenden met ruimte op schooldagen: ${best.map(b=>`${wdN[b.g]} ${b.k} van ${b.n}`).join(' · ')}.</p>`:''}</div>`; }
+
 const scE=e=>{ const a=e.ans||{}; const xs=[a.energie,a.stemming].filter(x=>x!=null); return xs.length?avg(xs):null; };
 const scFirst=e=>{ const a=e.ans||{}; const xs=[a.energie,a.stemming,a.thee].filter(x=>x!=null); return xs.length?avg(xs):null; };
 // A. Zo begon je dag: hoe gingen dagen die net zo begonnen?
-function morningOutlook(){ const d=today(); const es=entriesOn(d).filter(e=>!e.light&&scFirst(e)!=null); if(!es.length||es.length>2||sickDay(d)) return null;
-  const now=scFirst(es[0]); const dd=dayData(); const sim=[];
-  dd.days.forEach(x=>{ if(x.sick||x.date===d||x.date<addDays(d,-90)) return; const f=entriesOn(x.date).filter(e=>!e.light&&e.source!=='daylio'&&scFirst(e)!=null); if(f.length<3) return; if(Math.abs(scFirst(f[0])-now)<=.2) sim.push(x); });
-  if(sim.length<5) return null; const hv=sim.filter(x=>x.heavy).length, lt=sim.filter(x=>!x.heavy).length;
-  if(hv/sim.length>=.6) return {kind:'zwaar',k:hv,n:sim.length};
-  if(hv/sim.length<=.3) return {kind:'ruimte',k:lt,n:sim.length}; return null; }
-function morningHTML(){ const o=morningOutlook(); if(!o) return '';
-  const t=o.kind==='zwaar'?`Dagen die zo beginnen, worden bij jou vaak zwaar (${o.k} van de ${o.n} keer). Je hoeft vandaag niks extra's.`:`Dagen die zo beginnen, hebben bij jou vaak wat ruimte (${o.k} van de ${o.n} keer).`;
-  return `<div class="card"><h3>Zo begon je dag</h3><p class="muted">${t}</p></div>`; }
+// Na elke check-in: hoe liepen dagen af waarop je op dit moment net zo zat? (alleen je eigen Lately-dagen, laatste 90 dagen)
+function dayOutlook(){ const d=today(); const es=entriesOn(d).filter(e=>!e.light&&scFirst(e)!=null); if(!es.length||sickDay(d)) return null;
+  const last=es[es.length-1], bid=last.blockId, now=scFirst(last), lb=lastBlock(); if(bid===lb.id) return null;
+  const dd=dayData(), sim=[];
+  dd.days.forEach(x=>{ if(x.sick||x.date===d||x.date<addDays(d,-90)) return; const f=entriesOn(x.date).filter(e=>!e.light&&e.source!=='daylio'&&scFirst(e)!=null); if(f.length<3) return;
+    const at=es.length===1?f[0]:f.find(e=>e.blockId===bid); if(at&&Math.abs(scFirst(at)-now)<=.2) sim.push(x); });
+  if(sim.length<5) return null; const hv=sim.filter(x=>x.heavy).length;
+  const first=es.length===1, blk=(S.blocks.find(b=>b.id===bid)||{}).label||'';
+  const r=hv/sim.length>=.6?{kind:'zwaar',k:hv}:hv/sim.length<=.3?{kind:'ruimte',k:sim.length-hv}:null; if(!r) return null;
+  return {...r,n:sim.length,first,blk}; }
+function morningHTML(){ const o=dayOutlook(); if(!o||!predShow(o.first?'ochtend':'blok')) return '';
+  predLog(o.first?'ochtend':'blok',today(),o.kind);
+  const lead=o.first?'Dagen die zo beginnen':`Dagen waarop je ${o.blk.toLowerCase()} zo is`;
+  const t=o.kind==='zwaar'?`${lead}, worden bij jou vaak zwaar (${o.k} van de ${o.n} keer). Je hoeft vandaag niks extra's.`:`${lead}, hebben bij jou vaak wat ruimte (${o.k} van de ${o.n} keer).`;
+  return `<div class="card"><h3>${o.first?'Zo begon je dag':'Verwachting voor vandaag'}</h3><p class="muted">${t}${predTrustLine(o.first?'ochtend':'blok')}</p></div>`; }
 // B. Je avondgevoel over morgen: hoe vaak klopte het?
 function morgenTrust(){ const c=cache(); if(c.mt!==undefined) return c.mt; const dd=dayData(); let k=0,n=0;
   S.entries.filter(e=>e.source!=='daylio'&&e.ans&&e.ans.morgen!=null).forEach(e=>{ const nx=dd.idx.get(addDays(e.date,1)); if(!nx||nx.sick) return; n++; const m=e.ans.morgen; if((m<.34&&nx.heavy)||(m>.66&&!nx.heavy)||(m>=.34&&m<=.66&&!nx.heavy)) k++; });
@@ -1036,7 +1104,8 @@ function vVandaag(){
   { try{ h+=weekAheadHTML(true); }catch(e){} }
   h+=planCardHTML();
   try{ h+=morningHTML(); }catch(e){}
-  try{ h+=smallStepHTML(); }catch(e){}
+  try{ h+=tomorrowHTML(); }catch(e){}
+  { let w=''; try{ w=writeRoomHTML(); }catch(e){} h+=w; if(!w){ try{ h+=smallStepHTML(); }catch(e){} } }
   if(mins(nowT())>=mins(blocksSorted().slice(-2)[0].time)-30&&es.some(e=>!e.light)){ try{ h+=dayExplainHTML(d)+forecastHTML(d); }catch(e){} }
   h+=`<div class="card"><h3>Rustmoment</h3><div class="chips" id="restChips">${rn.map(r=>`<button class="chip ${r.ok?'':'dim'}" data-n="${esc(r.n)}">${esc(r.n)}</button>`).join('')}</div>
     ${rn.some(r=>r.out)?`<p class="muted">Je bent nu buiten de deur. Even zitten en rustig ademen telt ook. Deze zijn voor straks thuis.</p>`:rn.some(r=>!r.ok)?`<p class="muted">Grijs lukt meestal beter als Avery niet thuis is.</p>`:''}<p class="muted">Tik aan wat je doet. Rust telt als gedaan.</p></div>`;
@@ -1056,7 +1125,7 @@ function vVandaag(){
   h+='</div>'; app.innerHTML=h;
   const g=document.getElementById('goCheck'); if(g) g.onclick=()=>openCheckin();
   const hf=document.getElementById('hulpFix'); if(hf) hf.onclick=()=>{toast('Even kijken…'); checkHulp(true);};
-  bindDone(document.getElementById('doneCard'),d,render); bindOut(); bindStep(); setTimeout(askOutNow,400);
+  bindDone(document.getElementById('doneCard'),d,render); bindOut(); bindStep(); bindWrite(); setTimeout(askOutNow,400);
   document.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>{const e=S.entries.find(x=>x.id===b.dataset.edit); if(e) openCheckin(null,e);});
   document.querySelectorAll('[data-fill]').forEach(b=>b.onclick=()=>{ const bl=S.blocks.find(x=>x.id===b.dataset.fill); if(bl) openCheckin(null,null,{date:today(),time:bl.time,block:bl.id}); });
   document.getElementById('qEvent').onclick=openEvent; document.getElementById('qDid').onclick=()=>openDid();
@@ -1413,24 +1482,27 @@ function weekAhead(){
     const wx=(S.wx&&S.wx[d]&&i>0?wxActs(d):[]).filter(n=>wxBad(n)&&!sfx.has(n));
     const wd=new Date(d+'T12:00').getDay(); const wknd=(wd===6&&WD[1]>=.15)||(wd===0&&WD[0]>=.15);
     const gut=i===1&&mg!=null&&mt&&mt.ok?{m:mg,k:mt.k,n:mt.n}:null;
-    if(heavyNow.length||heavyNext.length||many||social.length||wx.length||wknd||gut) out.push({d,pl,heavyNow:[...new Set(heavyNow)],heavyNext:[...new Set(heavyNext)],many,extra,social,wx,wknd,gut});
+    const wmorn=isWriteDay(d)?pl.filter(p=>p.s&&mins(p.s)<mins('12:30')&&(freq[p.title]||0)<4).map(p=>p.title.trim()):[];
+    if(heavyNow.length||heavyNext.length||many||social.length||wx.length||wknd||gut||wmorn.length) out.push({d,pl,heavyNow:[...new Set(heavyNow)],heavyNext:[...new Set(heavyNext)],many,extra,social,wx,wknd,gut,wmorn});
   }
   return out;
 }
 function weekAheadHTML(compact){
   const wa=weekAhead(); if(!wa.length) return compact?'':`<div class="card"><h3>Je week vooruit</h3><p class="muted">Ik zie de komende 7 dagen niks wat bij jou vaak zwaar is. Fijn.</p></div>`;
   const dn=d=>d===today()?'Vandaag':d===addDays(today(),1)?'Morgen':cap(DAGN[new Date(d+'T12:00').getDay()])+' '+fmtD(d);
-  let socSeen=false; const socDays=new Set(wa.filter(x=>x.social.length||x.heavyNext.length).map(x=>x.d));
+  let socSeen=false, wxLast=''; const socDays=new Set(wa.filter(x=>x.social.length||x.heavyNext.length).map(x=>x.d));
   const line=x=>{ const bits=[]; const nextDay=x.d===today()?'morgen':DAGN[new Date(addDays(x.d,1)+'T12:00').getDay()];
     if(x.gut) bits.push(`je dacht vanavond: ${x.gut.m<.34?'weinig':x.gut.m>.66?'veel':'gewone'} ruimte. Je gevoel hierover klopt ${x.gut.k/x.gut.n>=.75?'meestal':'vaak'} (${x.gut.k} van de ${x.gut.n} keer)`);
     if(x.heavyNow.length) bits.push(`${joinNice(x.heavyNow,'en')} ${x.heavyNow.length===1?'maakt':'maken'} een dag bij jou vaak zwaar`);
     if(x.heavyNext.length) bits.push(`na ${joinNice(x.heavyNext,'en')} is de dag erna vaak zwaarder`);
     if(x.social.length){ bits.push(socSeen?`${joinNice(x.social,'en')}: weer een dag met mensen`:`${joinNice(x.social,'en')}: na dagen met mensen is de dag erna bij jou vaak zwaarder`); socSeen=true; }
-    if(x.wx.length) bits.push(`${joinNice(x.wx.map(factLabel),'en')} verwacht; zulke dagen zijn bij jou vaker zwaar`);
+    if(x.wx.length){ const k=x.wx.join(); bits.push(k===wxLast?`ook ${joinNice(x.wx.map(factLabel),'en')}`:`${joinNice(x.wx.map(factLabel),'en')} verwacht; zulke dagen zijn bij jou vaker zwaar`); wxLast=k; } else wxLast='';
     if(x.wknd) bits.push('weekenddagen zijn bij jou vaak zwaarder dan doordeweeks');
+    if(x.wmorn&&x.wmorn.length) bits.push(`schrijfochtend, maar er staat ${joinNice(x.wmorn,'en')}`);
+    if(x.heavyNow.length&&x.d>today()) predLog('week',x.d,'zwaar');
     if(x.many&&!x.heavyNow.length&&!x.heavyNext.length) bits.push(`voller dan je meestal hebt: ${joinNice(x.extra.map(p=>p.title),'en')}`);
     const tip=x.heavyNext.length||x.social.length?(socDays.has(addDays(x.d,1))?(socDays.has(addDays(x.d,-1))?'':' Daarna komt er nog meer, dus houd het eromheen zo leeg als het kan.'):` Houd ${nextDay} wat leeg.`):x.heavyNow.length||x.many?' Plan er rust omheen.':'';
-    return `<li><div class="kv"><b>${dn(x.d)}</b><span class="muted">${x.pl.length?x.pl.length+' gepland':''}</span></div><span class="muted">${esc(cap(bits.join('. ')))}.${tip}</span></li>`; };
+    return `<li><div class="kv"><b>${dn(x.d)}</b><span class="muted">${x.pl.length?x.pl.length+' gepland':''}</span></div><span class="muted">${esc(bits.map(cap).join('. '))}.${tip}</span></li>`; };
   const xs=compact?wa.slice(0,3):wa;
   return `<div class="card"><h3>Je week vooruit</h3>${compact?'':'<p class="muted">Uit je agenda en weekritme, vergeleken met wat bij jou vaak zwaar is.</p>'}<ul class="list">${xs.map(line).join('')}</ul></div>`;
 }
@@ -1502,7 +1574,7 @@ function vInzichten(){
     h+=friendHTML(a>b+3?`Op dagen dat je overdag even rustte, liep je avond in ${a}% van de keren nog goed. Zonder rust was dat ${b}%. Rust is geen verloren tijd. Het is tijd die je terugkrijgt.`:
       `Rust overdag en een goede avond hangen bij jou nog niet duidelijk samen (${a}% tegen ${b}%). Ik blijf kijken. Tik rust ook gewoon aan, dan zie ik het beter.`);
   }
-  h+=trendsHTML(); h+=liftHTML(); try{ h+=watchHTML(); }catch(e){} h+=outInsightHTML(); try{ h+=insightsExtraHTML(); }catch(e){}
+  h+=trendsHTML(); h+=liftHTML(); try{ h+=watchHTML(); h+=writeInsightHTML(); h+=predHTML(); }catch(e){} h+=outInsightHTML(); try{ h+=insightsExtraHTML(); }catch(e){}
   // rust en herstel pak je óp zware momenten; die kosten je niks, ze volgen erop
   const cost=an.acts.filter(a=>a.eff<-3&&!isResponse(a.n)).sort((a,b)=>a.eff-b.eff).slice(0,8), gain=an.acts.filter(a=>a.eff>3).sort((a,b)=>b.eff-a.eff).slice(0,8);
   h+=`<div class="card"><h3>Kost je meestal energie</h3><p class="muted">Het blok daarna ben je zwaarder dan normaal op dat tijdstip.</p><div class="chips">${cost.map(a=>`<span class="chip">${esc(a.n)}</span>`).join('')||'<span class="muted">Nog niets duidelijks.</span>'}</div>
@@ -1550,6 +1622,9 @@ function vInst(){
     <div class="row"><input type="text" id="aF" class="grow" placeholder="Zoek of typ een nieuwe…"><button class="btn ghost small" id="aNew">+ Nieuw</button></div><ul class="list" id="aL"></ul>
     <button class="btn ghost" id="aReset">Alle keuzes wissen (opnieuw beginnen)</button><p class="muted">Wist bij alle activiteiten negatief/neutraal/positief/wisselt, rust en spoons. De activiteiten zelf en je check-ins blijven staan.</p>`);
   h+=sec('sImp','Daylio importeren',`<p class="muted">In Daylio: Meer → Exporteer gegevens → CSV. Dubbele check-ins worden overgeslagen.</p><button class="btn" id="imp">CSV kiezen</button><p class="muted">Nu: ${S.entries.filter(e=>e.source==='daylio').length} uit Daylio, ${S.entries.filter(e=>e.source==='lately').length} in Lately.</p>`);
+  { const wd=S.settings.writeDays||[2], N=['zo','ma','di','wo','do','vr','za'];
+    h+=sec('sWrite','Schrijven',`<p class="muted">Je schrijfdagen. Lately noemt het als er iets op zo'n ochtend staat, zegt het de avond ervoor, en laat het kaartje "Er lijkt ruimte" ook op die dagen zien.</p><div class="chips" id="wDays">${[1,2,3,4,5,6,0].map(g=>`<button class="chip ${wd.includes(g)?'on':''}" data-g="${g}">${N[g]}</button>`).join('')}</div>
+      <label style="margin-top:10px;display:block">Adres van TheWritersDesk<input type="url" id="deskUrl" value="${esc(deskUrl())}"></label>`); }
   h+=sec('sLinks','Koppelingen',linksHTML());
   h+=sec('sBack','Back-up',`<div class="row"><button class="btn ghost" id="exp">Back-up opslaan</button><button class="btn ghost" id="rst">Terugzetten</button></div><button class="btn ghost" id="wipe">Alles wissen</button>`);
   h+=`<p class="muted" style="text-align:center">Lately · versie ${VERSION}</p></div>`;
@@ -1594,6 +1669,8 @@ function vInst(){
       a.g=v||null; a.weather=a.g==='weer'; C=null; re(); toast('Verplaatst'); };
     li.querySelector('.oh').onclick=()=>{ a.hidden=true; re(); }; });
   { const hu=document.getElementById('hideUnused'); if(hu) hu.onclick=()=>{ const L=unusedActs(); ask(`${L.length} dingen verbergen die je in Lately nooit gebruikte? Je oude check-ins blijven zoals ze zijn.`,'Verbergen',()=>{ L.forEach(n=>S.acts[n].hidden=true); C=null; re(); toast('Verborgen'); }); }; }
+  document.querySelectorAll('#wDays [data-g]').forEach(b=>b.onclick=()=>{ const g=+b.dataset.g; let wd=S.settings.writeDays||[2]; wd=wd.includes(g)?wd.filter(x=>x!==g):[...wd,g]; S.settings.writeDays=wd; C=null; re(); setTimeout(()=>{try{deskSync(true);}catch(e){}},300); });
+  { const du=document.getElementById('deskUrl'); if(du) du.onchange=()=>{ const v=du.value.trim(); S.settings.deskUrl=/^https:\/\//.test(v)?v:''; save(true); }; }
   document.getElementById('gAdd').onclick=()=>{S.groups.push({id:uid(),name:'Nieuwe groep'}); re();};
   const aL=document.getElementById('aL'), aF=document.getElementById('aF');
   function drawActs(){const f=aF.value.trim().toLowerCase(); const list=actN.filter(n=>!f||n.toLowerCase().includes(f));
@@ -1771,6 +1848,7 @@ function deskImport(x){
   }
   if(n){ C=null; save(); } return n;
 }
+// wat Lately aan je bureau vertelt: hoe je dag ervoor staat, en welk bordje past
 // Per dag wat je bureau nodig heeft: stemming, energie en prikkels (1 tot 5), slaap, weer en wat je deed.
 // Ook op dagen dat je niet schrijft. Lichaam, medicijnen en zorgafspraken gaan niet mee.
 const DESK_WX={regen:'rain',zon:'sun',bewolkt:'clouds',wind:'wind',storm:'storm',hitte:'hot',warm:'hot',koud:'cold'};
@@ -1790,7 +1868,6 @@ function deskDay(date){
   return out;
 }
 function deskDays(){ const from=addDays(today(),-120), out={}; new Set([...S.entries.map(e=>e.date),...S.events.filter(e=>e.kind==='deed').map(e=>e.date)]).forEach(d=>{ if(d<from||d>today()) return; const x=deskDay(d); if(x) out[d]=x; }); return out; }
-// wat Lately aan je bureau vertelt: hoe je dag ervoor staat, en welk bordje past
 function deskStatus(){
   const d=today(); const es=entriesOn(d).filter(e=>!e.light); const e=es[es.length-1]; const p=e?pos(e):null;
   const z=p?p.zone:null; const plate=z==='rl'||z==='ol'||z==='rr'?1:z==='or'?2:null;
@@ -1800,9 +1877,12 @@ function deskStatus(){
     g:['You are in your good spot. Write as much or as little as feels right.','A calm day so far. There is room, use it however you like.'],
     or:['A full but good day. A medium plate keeps some energy for tonight.','Fun, and it cost something. Go for a medium plate.'],
     rr:['A lot already today. Keep writing light, a small plate is plenty.','You have done a lot. Writing can be small today.']};
-  const en=z?EN[z][seed%EN[z].length]:'';
+  let en=z?EN[z][seed%EN[z].length]:'';
+  const wday=isWriteDay(d); let room=false; try{ room=!!writeRoom(); }catch(e){}
+  if(wday&&z&&z!=='rl'&&z!=='rr') en+=' It is your writing morning.'; else if(room) en+=' There seems to be some room for writing now.';
+  let tm=null; try{ const g=tomorrowGuess(); if(g) tm={guess:g.guess,writeDay:g.writeDay}; }catch(e){}
   const days=deskDays(), all=entriesOn(d);
-  return {date:d,at:Date.now(),zone:z,plate,en,label:dayLabel(d),days,today:days[d]||null,checkins:all.length,lastTime:all.length?all[all.length-1].time:null,cycle:cycleStarts().starts.slice(-12)};
+  return {date:d,at:Date.now(),zone:z,plate,en,label:dayLabel(d),days,today:days[d]||null,checkins:all.length,lastTime:all.length?all[all.length-1].time:null,cycle:cycleStarts().starts.slice(-12),writeDay:wday,writeRoom:room,tomorrow:tm};
 }
 async function deskSync(force){
   if(!deskOn()) return; const t=await deskToken(); if(!t){ DESK.state='fout'; return; }
